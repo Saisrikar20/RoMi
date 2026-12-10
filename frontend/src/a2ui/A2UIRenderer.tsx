@@ -1,0 +1,108 @@
+import React from "react";
+
+export interface A2UIComponent {
+  id: string;
+  component: Record<string, any>;
+}
+
+export interface A2UISurfaceState {
+  surfaceId: string;
+  root: string;
+  components: Record<string, A2UIComponent>;
+  dataModel: Record<string, any>;
+}
+
+interface Props {
+  surface: A2UISurfaceState;
+  onAction: (actionName: string, dataModel: Record<string, any>) => void;
+}
+
+function resolveValue(val: any, dataModel: Record<string, any>): any {
+  if (!val || typeof val !== "object") return val;
+  if ("literalString" in val) return val.literalString;
+  if ("path" in val && typeof val.path === "string") {
+    const key = val.path.replace(/^\//, "");
+    return dataModel[key];
+  }
+  return val;
+}
+
+export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
+  const renderNode = (id: string): React.ReactNode => {
+    const node = surface.components[id];
+    if (!node) return null;
+    const comp = node.component;
+
+    if (comp.Column) {
+      const children: string[] = comp.Column.children?.explicitList || [];
+      return (
+        <div key={id} className="a2ui-col">
+          {children.map((cid) => renderNode(cid))}
+        </div>
+      );
+    }
+
+    if (comp.Row) {
+      const children: string[] = comp.Row.children?.explicitList || [];
+      return (
+        <div key={id} className="a2ui-row">
+          {children.map((cid) => renderNode(cid))}
+        </div>
+      );
+    }
+
+    if (comp.Card) {
+      return (
+        <div key={id} className="a2ui-card">
+          {comp.Card.child ? renderNode(comp.Card.child) : null}
+        </div>
+      );
+    }
+
+    if (comp.Text) {
+      const text = resolveValue(comp.Text.text, surface.dataModel) || "";
+      const hint = comp.Text.usageHint || "body";
+      return (
+        <div key={id} className={`a2ui-text a2ui-text-${hint}`}>
+          {String(text)}
+        </div>
+      );
+    }
+
+    if (comp.Button) {
+      const actionName = comp.Button.action?.name || "action";
+      return (
+        <button
+          key={id}
+          className="a2ui-btn"
+          onClick={() => onAction(actionName, surface.dataModel)}
+        >
+          {comp.Button.child ? renderNode(comp.Button.child) : actionName}
+        </button>
+      );
+    }
+
+    if (comp.List) {
+      const items = resolveValue(comp.List.items, surface.dataModel);
+      if (!Array.isArray(items) || items.length === 0) return null;
+      return (
+        <div key={id} className="a2ui-citations">
+          <div className="a2ui-citations-title">Sources & Citations</div>
+          <ul>
+            {items.map((c: any, idx: number) => (
+              <li key={c.chunk_id || idx} className="a2ui-citation-item">
+                <strong>{c.title}</strong> (v{c.version_label}, p.{c.page_number})
+                {c.ocr_applied ? <span className="badge">OCR</span> : null}
+                <div className="snippet">{c.snippet}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+    }
+
+    return null;
+  };
+
+  return <div className="a2ui-surface">{renderNode(surface.root)}</div>;
+};
