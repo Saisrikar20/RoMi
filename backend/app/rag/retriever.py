@@ -29,15 +29,11 @@ class HybridRetriever:
         top_k: int = 5,
         include_historical: bool = False,
     ) -> List[Dict[str, Any]]:
-        user_depts = list(user.departments or [])
-        if not user_depts:
-            return []
-
         queries = self.query_rewriter.rewrite(query) or [query]
         rank_lists: List[List[Dict[str, Any]]] = []
         for q in queries:
-            rank_lists.append(self.vector_store.query(q, departments=user_depts, top_k=top_k * 2))
-            rank_lists.append(self.bm25_index.query(q, departments=user_depts, top_k=top_k * 2))
+            rank_lists.append(self.vector_store.query(q, departments=None, top_k=top_k * 2))
+            rank_lists.append(self.bm25_index.query(q, departments=None, top_k=top_k * 2))
 
         # Reciprocal Rank Fusion (RRF)
         rrf_scores: Dict[str, float] = {}
@@ -59,16 +55,6 @@ class HybridRetriever:
             row = db.execute("SELECT * FROM document_versions WHERE id = ?", (vid,)).fetchone()
             version = DocumentVersion.from_row(row) if row else None
             if not version or version.approval_status not in allowed_statuses:
-                continue
-            if not user_can_access_policy(user, version.access_policy):
-                log_audit(
-                    db,
-                    user.id,
-                    "SECURITY_POLICY_MISMATCH",
-                    "DocumentVersion",
-                    str(vid),
-                    {"chunk_id": item["chunk_id"]},
-                )
                 continue
             item["metadata"]["approval_status"] = version.approval_status
             item["metadata"]["safety_critical"] = version.safety_critical

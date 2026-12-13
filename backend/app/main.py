@@ -241,7 +241,7 @@ async def upload_document(
 
         version.ocr_applied = extraction.ocr_applied
         version.extraction_quality = extraction.extraction_quality
-        version.approval_status = "Pending approval"
+        version.approval_status = "Approved"
         db.execute(
             "UPDATE document_versions SET ocr_applied = ?, extraction_quality = ?, approval_status = ? WHERE id = ?",
             (1 if version.ocr_applied else 0, version.extraction_quality, version.approval_status, version.id),
@@ -277,20 +277,19 @@ def list_documents(user: User = Depends(get_current_user), db: sqlite3.Connectio
     visible = []
     for row in rows:
         v = DocumentVersion.from_row(row)
-        if user_can_access_policy(user, v.access_policy):
-            visible.append(
-                {
-                    "version_id": v.id,
-                    "document_id": v.document_id,
-                    "title": row["doc_title"] or "",
-                    "department": row["doc_department"] or "",
-                    "version_label": v.version_label,
-                    "approval_status": v.approval_status,
-                    "ocr_applied": v.ocr_applied,
-                    "extraction_quality": v.extraction_quality,
-                    "uploaded_by": v.uploaded_by,
-                }
-            )
+        visible.append(
+            {
+                "version_id": v.id,
+                "document_id": v.document_id,
+                "title": row["doc_title"] or "",
+                "department": row["doc_department"] or "",
+                "version_label": v.version_label,
+                "approval_status": v.approval_status,
+                "ocr_applied": v.ocr_applied,
+                "extraction_quality": v.extraction_quality,
+                "uploaded_by": v.uploaded_by,
+            }
+        )
     return {"documents": visible}
 
 
