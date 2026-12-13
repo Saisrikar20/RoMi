@@ -1,9 +1,9 @@
 import json
+import sqlite3
 import uuid
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
 
 from app.agent.a2ui_protocol import build_answer_surface
 from app.agent.romi import ROMI_SYSTEM_PROMPT, RoMiAgent
@@ -41,7 +41,7 @@ def format_sse_event(event: Dict[str, Any]) -> str:
 
 async def stream_agui_chat(
     agent: RoMiAgent,
-    db: Session,
+    db: sqlite3.Connection,
     user: User,
     req: AGUIRunRequest,
 ) -> AsyncGenerator[str, None]:

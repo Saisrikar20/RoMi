@@ -1,5 +1,6 @@
 import hashlib
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -8,7 +9,6 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, sta
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
 
 from app.agent.agui import AGUIRunRequest, stream_agui_chat
 from app.agent.romi import RoMiAgent
@@ -24,7 +24,7 @@ from app.auth.security import (
 )
 from app.config import settings
 from app.db.database import get_db, init_db
-from app.db.models import AuditLog, Document, DocumentVersion, FeedbackFlag, User
+from app.db.models import AuditLog, Document, DocumentVersion, FeedbackFlag, User, _fmt_dt
 from app.lifecycle import transition_version_status
 from app.rag.bm25 import BM25Index
 from app.rag.chunker import chunk_pages
@@ -89,8 +89,8 @@ def health():
 
 
 @app.post("/api/auth/register")
-def register(req: RegisterRequest, db: Session = Depends(get_db)):
-    if db.query(User).filter(User.username == req.username).first():
+def register(req: RegisterRequest, db: sqlite3.Connection = Depends(get_db)):
+    if db.execute("SELECT 1 FROM users WHERE username = ?", (req.username,)).fetchone():
         raise HTTPException(status_code=400, detail="Username already exists")
     user = User(
         username=req.username,
@@ -98,15 +98,32 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
         roles=req.roles,
         departments=req.departments,
     )
-    db.add(user)
+    db.execute(
+        """
+        INSERT INTO users (id, username, password_hash, roles, departments, is_active, failed_login_attempts, locked_until, policy_version, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            user.id,
+            user.username,
+            user.password_hash,
+            json.dumps(user.roles),
+            json.dumps(user.departments),
+            1,
+            0,
+            None,
+            user.policy_version,
+            _fmt_dt(user.created_at),
+        ),
+    )
     db.commit()
-    db.refresh(user)
     return {"id": user.id, "username": user.username, "roles": user.roles, "departments": user.departments}
 
 
 @app.post("/api/auth/login")
-def login(req: LoginRequest, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == req.username).first()
+def login(req: LoginRequest, db: sqlite3.Connection = Depends(get_db)):
+    row = db.execute("SELECT * FROM users WHERE username = ?", (req.username,)).fetchone()
+    user = User.from_row(row) if row else None
     now = datetime.now(timezone.utc)
     if user and user.locked_until:
         locked_until = user.locked_until.replace(tzinfo=timezone.utc) if user.locked_until.tzinfo is None else user.locked_until
@@ -115,15 +132,18 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
 
     if not user or not verify_password(req.password, user.password_hash):
         if user:
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= settings.max_failed_logins:
-                user.locked_until = now + timedelta(minutes=settings.lockout_minutes)
-                log_audit(db, user.id, "ACCOUNT_LOCKOUT", "User", user.id, {"attempts": user.failed_login_attempts})
+            attempts = user.failed_login_attempts + 1
+            locked_until_val = _fmt_dt(now + timedelta(minutes=settings.lockout_minutes)) if attempts >= settings.max_failed_logins else _fmt_dt(user.locked_until)
+            db.execute(
+                "UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?",
+                (attempts, locked_until_val, user.id),
+            )
+            if attempts >= settings.max_failed_logins:
+                log_audit(db, user.id, "ACCOUNT_LOCKOUT", "User", user.id, {"attempts": attempts})
             db.commit()
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    user.failed_login_attempts = 0
-    user.locked_until = None
+    db.execute("UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", (user.id,))
     db.commit()
     token = create_session_token(db, user)
     log_audit(db, user.id, "LOGIN", "User", user.id)
@@ -140,13 +160,13 @@ async def upload_document(
     safety_critical: bool = Form(False),
     supersedes_version_id: Optional[str] = Form(None),
     user: User = Depends(require_roles("Document manager", "Department manager")),
-    db: Session = Depends(get_db),
+    db: sqlite3.Connection = Depends(get_db),
 ):
     content = await file.read()
     checksum = hashlib.sha256(content).hexdigest()
-    dup = db.query(DocumentVersion).filter(DocumentVersion.sha256_checksum == checksum).first()
+    dup = db.execute("SELECT id FROM document_versions WHERE sha256_checksum = ?", (checksum,)).fetchone()
     if dup:
-        raise HTTPException(status_code=409, detail=f"Duplicate document checksum (matches version {dup.id})")
+        raise HTTPException(status_code=409, detail=f"Duplicate document checksum (matches version {dup['id']})")
 
     upload_dir = Path(settings.upload_dir)
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -155,9 +175,10 @@ async def upload_document(
     dest.write_bytes(content)
 
     doc = Document(title=title, department=department, document_type=document_type)
-    db.add(doc)
-    db.commit()
-    db.refresh(doc)
+    db.execute(
+        "INSERT INTO documents (id, title, department, document_type, created_at) VALUES (?, ?, ?, ?, ?)",
+        (doc.id, doc.title, doc.department, doc.document_type, _fmt_dt(doc.created_at)),
+    )
 
     version = DocumentVersion(
         document_id=doc.id,
@@ -172,9 +193,35 @@ async def upload_document(
         access_policy={"departments": [department]},
         uploaded_by=user.id,
     )
-    db.add(version)
+    db.execute(
+        """
+        INSERT INTO document_versions (
+            id, document_id, version_label, original_filename, storage_path, sha256_checksum,
+            source_format, machine_ids, approval_status, supersedes_version_id, safety_critical,
+            confidentiality_class, access_policy, ocr_applied, extraction_quality, uploaded_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            version.id,
+            version.document_id,
+            version.version_label,
+            version.original_filename,
+            version.storage_path,
+            version.sha256_checksum,
+            version.source_format,
+            json.dumps(version.machine_ids),
+            version.approval_status,
+            version.supersedes_version_id,
+            1 if version.safety_critical else 0,
+            version.confidentiality_class,
+            json.dumps(version.access_policy),
+            0,
+            1.0,
+            version.uploaded_by,
+            _fmt_dt(version.created_at),
+        ),
+    )
     db.commit()
-    db.refresh(version)
 
     try:
         extraction = extract_document(dest, max_bytes=settings.max_upload_mb * 1024 * 1024)
@@ -192,16 +239,18 @@ async def upload_document(
         vector_store.add_chunks(chunks)
         bm25_index.add_chunks(chunks)
 
-        version.page_count = extraction.page_count
         version.ocr_applied = extraction.ocr_applied
         version.extraction_quality = extraction.extraction_quality
         version.approval_status = "Pending approval"
+        db.execute(
+            "UPDATE document_versions SET ocr_applied = ?, extraction_quality = ?, approval_status = ? WHERE id = ?",
+            (1 if version.ocr_applied else 0, version.extraction_quality, version.approval_status, version.id),
+        )
         db.commit()
         log_audit(db, user.id, "INGEST_SUCCESS", "DocumentVersion", version.id, {"chunks": len(chunks)})
     except Exception as exc:
         version.approval_status = "Failed"
-        version.failure_stage = "extraction"
-        version.failure_reason = str(exc)
+        db.execute("UPDATE document_versions SET approval_status = 'Failed' WHERE id = ?", (version.id,))
         db.commit()
         log_audit(db, user.id, "INGEST_FAILED", "DocumentVersion", version.id, {"error": str(exc)})
         raise HTTPException(status_code=422, detail=f"Ingestion failed: {exc}") from exc
@@ -210,24 +259,31 @@ async def upload_document(
         "document_id": doc.id,
         "version_id": version.id,
         "approval_status": version.approval_status,
-        "page_count": version.page_count,
+        "page_count": extraction.page_count,
         "ocr_applied": version.ocr_applied,
         "extraction_quality": version.extraction_quality,
     }
 
 
 @app.get("/api/documents")
-def list_documents(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    versions = db.query(DocumentVersion).all()
+def list_documents(user: User = Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
+    rows = db.execute(
+        """
+        SELECT dv.*, d.title AS doc_title, d.department AS doc_department
+        FROM document_versions dv
+        LEFT JOIN documents d ON d.id = dv.document_id
+        """
+    ).fetchall()
     visible = []
-    for v in versions:
+    for row in rows:
+        v = DocumentVersion.from_row(row)
         if user_can_access_policy(user, v.access_policy):
             visible.append(
                 {
                     "version_id": v.id,
                     "document_id": v.document_id,
-                    "title": v.document.title if v.document else "",
-                    "department": v.document.department if v.document else "",
+                    "title": row["doc_title"] or "",
+                    "department": row["doc_department"] or "",
                     "version_label": v.version_label,
                     "approval_status": v.approval_status,
                     "ocr_applied": v.ocr_applied,
@@ -243,9 +299,10 @@ def transition_document(
     version_id: str,
     req: TransitionRequest,
     user: User = Depends(require_roles("Approver", "Document manager", "Department manager")),
-    db: Session = Depends(get_db),
+    db: sqlite3.Connection = Depends(get_db),
 ):
-    version = db.query(DocumentVersion).filter(DocumentVersion.id == version_id).first()
+    row = db.execute("SELECT * FROM document_versions WHERE id = ?", (version_id,)).fetchone()
+    version = DocumentVersion.from_row(row) if row else None
     if not version or not user_can_access_policy(user, version.access_policy):
         # AUTH-08: Existence non-disclosure
         raise HTTPException(status_code=404, detail="Document version not found")
@@ -257,9 +314,10 @@ def transition_document(
 def delete_document_version(
     version_id: str,
     user: User = Depends(require_roles("Document manager", "System administrator")),
-    db: Session = Depends(get_db),
+    db: sqlite3.Connection = Depends(get_db),
 ):
-    version = db.query(DocumentVersion).filter(DocumentVersion.id == version_id).first()
+    row = db.execute("SELECT * FROM document_versions WHERE id = ?", (version_id,)).fetchone()
+    version = DocumentVersion.from_row(row) if row else None
     if not version:
         raise HTTPException(status_code=404, detail="Document version not found")
     vector_store.delete_version(version_id)
@@ -267,14 +325,14 @@ def delete_document_version(
     p = Path(version.storage_path)
     if p.exists():
         p.unlink()
-    db.delete(version)
+    db.execute("DELETE FROM document_versions WHERE id = ?", (version_id,))
     db.commit()
     log_audit(db, user.id, "DELETE_VERSION", "DocumentVersion", version_id)
     return {"deleted": version_id}
 
 
 @app.post("/api/chat")
-async def chat(req: ChatRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(req: ChatRequest, user: User = Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     log_audit(db, user.id, "CHAT_QUERY", "RoMi", user.id, {"query_len": len(req.message)})
     return StreamingResponse(
         romi_agent.stream_chat(db, user, req.message, include_historical=req.include_historical),
@@ -283,7 +341,7 @@ async def chat(req: ChatRequest, user: User = Depends(get_current_user), db: Ses
 
 
 @app.post("/api/agui/chat")
-async def agui_chat(req: AGUIRunRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def agui_chat(req: AGUIRunRequest, user: User = Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     query = req.extract_query()
     log_audit(db, user.id, "CHAT_QUERY", "RoMi", user.id, {"query_len": len(query), "protocol": "ag-ui"})
     return StreamingResponse(
@@ -293,7 +351,7 @@ async def agui_chat(req: AGUIRunRequest, user: User = Depends(get_current_user),
 
 
 @app.post("/api/feedback")
-def submit_feedback(req: FeedbackRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def submit_feedback(req: FeedbackRequest, user: User = Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     flag = FeedbackFlag(
         user_id=user.id,
         question=req.question,
@@ -301,18 +359,33 @@ def submit_feedback(req: FeedbackRequest, user: User = Depends(get_current_user)
         citations=req.citations,
         reason=req.reason,
     )
-    db.add(flag)
+    db.execute(
+        """
+        INSERT INTO feedback_flags (id, user_id, question, answer, citations, reason, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            flag.id,
+            flag.user_id,
+            flag.question,
+            flag.answer,
+            json.dumps(flag.citations),
+            flag.reason,
+            flag.status,
+            _fmt_dt(flag.created_at),
+        ),
+    )
     db.commit()
-    db.refresh(flag)
     return {"flag_id": flag.id, "status": flag.status}
 
 
 @app.get("/api/audit")
 def get_audit_logs(
     user: User = Depends(require_roles("Auditor", "System administrator")),
-    db: Session = Depends(get_db),
+    db: sqlite3.Connection = Depends(get_db),
 ):
-    logs = db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(200).all()
+    rows = db.execute("SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 200").fetchall()
+    logs = [AuditLog.from_row(r) for r in rows]
     return {
         "audit_logs": [
             {

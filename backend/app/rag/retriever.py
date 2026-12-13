@@ -1,5 +1,5 @@
+import sqlite3
 from typing import Any, Dict, List, Optional
-from sqlalchemy.orm import Session
 from app.auth.security import log_audit, user_can_access_policy
 from app.db.models import DocumentVersion, User
 from app.rag.bm25 import BM25Index
@@ -23,7 +23,7 @@ class HybridRetriever:
 
     def retrieve(
         self,
-        db: Session,
+        db: sqlite3.Connection,
         user: User,
         query: str,
         top_k: int = 5,
@@ -56,7 +56,8 @@ class HybridRetriever:
         allowed_statuses = {"Approved", "Superseded"} if include_historical else {"Approved"}
         for item in fused:
             vid = item["metadata"].get("version_id")
-            version = db.query(DocumentVersion).filter(DocumentVersion.id == vid).first()
+            row = db.execute("SELECT * FROM document_versions WHERE id = ?", (vid,)).fetchone()
+            version = DocumentVersion.from_row(row) if row else None
             if not version or version.approval_status not in allowed_statuses:
                 continue
             if not user_can_access_policy(user, version.access_policy):

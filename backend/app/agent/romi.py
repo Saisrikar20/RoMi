@@ -1,8 +1,8 @@
 import json
 import uuid
+import sqlite3
 from typing import AsyncGenerator, List
 import ollama
-from sqlalchemy.orm import Session
 
 from app.agent.a2ui_protocol import build_answer_surface
 from app.agent.verifier import STANDARD_ABSTENTION_MESSAGE, verify_and_format_citations
@@ -27,7 +27,7 @@ class RoMiAgent:
 
     async def stream_chat(
         self,
-        db: Session,
+        db: sqlite3.Connection,
         user: User,
         query: str,
         include_historical: bool = False,

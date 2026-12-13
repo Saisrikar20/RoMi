@@ -1,14 +1,16 @@
+import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from passlib.context import CryptContext
-from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db.database import get_db
-from app.db.models import AuditLog, User, UserSession
+from app.db.models import AuditLog, User, UserSession, _fmt_dt
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -31,7 +33,7 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_session_token(db: Session, user: User) -> str:
+def create_session_token(db: sqlite3.Connection, user: User) -> str:
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=settings.session_absolute_hours)
     session = UserSession(
@@ -40,9 +42,21 @@ def create_session_token(db: Session, user: User) -> str:
         last_active_at=now,
         expires_at=expires_at,
     )
-    db.add(session)
+    db.execute(
+        """
+        INSERT INTO user_sessions (id, user_id, revoked, created_at, last_active_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            session.id,
+            session.user_id,
+            0,
+            _fmt_dt(session.created_at),
+            _fmt_dt(session.last_active_at),
+            _fmt_dt(session.expires_at),
+        ),
+    )
     db.commit()
-    db.refresh(session)
 
     payload = {
         "sub": user.id,
@@ -53,16 +67,14 @@ def create_session_token(db: Session, user: User) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
-def revoke_session(db: Session, session_id: str) -> None:
-    session = db.query(UserSession).filter(UserSession.id == session_id).first()
-    if session:
-        session.revoked = True
-        db.commit()
+def revoke_session(db: sqlite3.Connection, session_id: str) -> None:
+    db.execute("UPDATE user_sessions SET revoked = 1 WHERE id = ?", (session_id,))
+    db.commit()
 
 
 def get_current_user(
     creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    db: Session = Depends(get_db),
+    db: sqlite3.Connection = Depends(get_db),
 ) -> User:
     if not creds:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
@@ -74,7 +86,8 @@ def get_current_user(
     except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
-    session = db.query(UserSession).filter(UserSession.id == session_id).first()
+    row = db.execute("SELECT * FROM user_sessions WHERE id = ?", (session_id,)).fetchone()
+    session = UserSession.from_row(row) if row else None
     now = datetime.now(timezone.utc)
     if not session or session.revoked:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked")
@@ -83,15 +96,16 @@ def get_current_user(
     last_active = session.last_active_at.replace(tzinfo=timezone.utc) if session.last_active_at.tzinfo is None else session.last_active_at
 
     if now > expires_at or (now - last_active) > timedelta(minutes=settings.session_idle_minutes):
-        session.revoked = True
+        db.execute("UPDATE user_sessions SET revoked = 1 WHERE id = ?", (session.id,))
         db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
 
-    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()  # noqa: E712
+    user_row = db.execute("SELECT * FROM users WHERE id = ? AND is_active = 1", (user_id,)).fetchone()
+    user = User.from_row(user_row) if user_row else None
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or not found")
 
-    session.last_active_at = now
+    db.execute("UPDATE user_sessions SET last_active_at = ? WHERE id = ?", (_fmt_dt(now), session.id))
     db.commit()
     return user
 
@@ -117,7 +131,14 @@ def user_can_access_policy(user: User, access_policy: dict | None) -> bool:
     return bool(user_depts.intersection(allowed_depts))
 
 
-def log_audit(db: Session, actor_id: str, action: str, target_type: str, target_id: str, details: dict | None = None):
+def log_audit(
+    db: sqlite3.Connection,
+    actor_id: str,
+    action: str,
+    target_type: str,
+    target_id: str,
+    details: dict | None = None,
+) -> None:
     entry = AuditLog(
         actor_id=actor_id,
         action=action,
@@ -125,5 +146,19 @@ def log_audit(db: Session, actor_id: str, action: str, target_type: str, target_
         target_id=target_id,
         details=details or {},
     )
-    db.add(entry)
+    db.execute(
+        """
+        INSERT INTO audit_logs (id, timestamp, actor_id, action, target_type, target_id, details)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            entry.id,
+            _fmt_dt(entry.timestamp),
+            entry.actor_id,
+            entry.action,
+            entry.target_type,
+            entry.target_id,
+            json.dumps(entry.details),
+        ),
+    )
     db.commit()

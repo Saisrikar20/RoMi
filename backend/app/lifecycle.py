@@ -1,8 +1,10 @@
+import sqlite3
 from datetime import datetime, timezone
+
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+
 from app.auth.security import log_audit
-from app.db.models import DocumentVersion
+from app.db.models import DocumentVersion, _fmt_dt
 
 ALLOWED_TRANSITIONS = {
     "Draft": {"Processing"},
@@ -18,7 +20,7 @@ ALLOWED_TRANSITIONS = {
 
 
 def transition_version_status(
-    db: Session,
+    db: sqlite3.Connection,
     version: DocumentVersion,
     new_status: str,
     actor_id: str,
@@ -43,20 +45,28 @@ def transition_version_status(
 
     if new_status == "Approved":
         now = datetime.now(timezone.utc)
-        version.approved_by = actor_id
-        version.approved_at = now
         if not version.effective_date:
             version.effective_date = now
 
         # DOC-03: Atomic supersession of previous approved version
         if version.supersedes_version_id:
-            prev = db.query(DocumentVersion).filter(DocumentVersion.id == version.supersedes_version_id).first()
-            if prev and prev.approval_status == "Approved":
-                prev.approval_status = "Superseded"
-                log_audit(db, actor_id, "SUPERSEDE", "DocumentVersion", prev.id, {"superseded_by": version.id})
+            prev_row = db.execute(
+                "SELECT * FROM document_versions WHERE id = ?",
+                (version.supersedes_version_id,),
+            ).fetchone()
+            if prev_row and prev_row["approval_status"] == "Approved":
+                db.execute(
+                    "UPDATE document_versions SET approval_status = 'Superseded' WHERE id = ?",
+                    (prev_row["id"],),
+                )
+                log_audit(db, actor_id, "SUPERSEDE", "DocumentVersion", prev_row["id"], {"superseded_by": version.id})
 
+    db.execute(
+        "UPDATE document_versions SET approval_status = ?, effective_date = ? WHERE id = ?",
+        (version.approval_status, _fmt_dt(version.effective_date), version.id),
+    )
     db.commit()
-    db.refresh(version)
+
     log_audit(
         db,
         actor_id,
