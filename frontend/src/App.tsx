@@ -30,6 +30,7 @@ export default function App() {
   const [threadId, setThreadId] = useState<string>(() => crypto.randomUUID());
 
   const [docs, setDocs] = useState<any[]>([]);
+  const [docError, setDocError] = useState("");
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadDept, setUploadDept] = useState("Manufacturing");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -91,6 +92,37 @@ export default function App() {
       }
     } catch {
       // ignore fetch errors
+    }
+  };
+
+  const handleTransition = async (
+    versionId: string,
+    newStatus: "Approved" | "Draft"
+  ) => {
+    setDocError("");
+    try {
+      const res = await fetch(`/api/documents/${versionId}/transition`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ new_status: newStatus }),
+      });
+      if (!res.ok) {
+        let detail = `Transition failed (HTTP ${res.status})`;
+        try {
+          const data = await res.json();
+          detail = data.detail || detail;
+        } catch {
+          // ignore
+        }
+        setDocError(detail);
+        return;
+      }
+      await fetchDocs();
+    } catch {
+      setDocError("Network error while updating document status");
     }
   };
 
@@ -365,6 +397,7 @@ export default function App() {
               Refresh
             </button>
           </div>
+          {docError && <div className="error" style={{ marginBottom: "0.5rem" }}>{docError}</div>}
           <div className="doc-list">
             {docs.length === 0 ? (
               <div className="empty-docs">No documents indexed yet.</div>
@@ -377,6 +410,24 @@ export default function App() {
                     <span>v{d.version_label}</span>
                     <span>{d.page_count}p</span>
                   </div>
+                  {d.approval_status === "Pending approval" && (
+                    <div className="doc-actions" style={{ display: "flex", gap: "0.4rem", marginTop: "0.5rem" }}>
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        onClick={() => handleTransition(d.version_id, "Approved")}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger btn-sm"
+                        onClick={() => handleTransition(d.version_id, "Draft")}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))
             )}
