@@ -99,3 +99,35 @@ class QueryRewriter:
                 pass
 
         return variants[:max_variants]
+
+    def generate_hyde_passage(self, query: str) -> str:
+        """Generate a hypothetical manufacturing document passage for HyDE retrieval."""
+        if not query or not query.strip():
+            return ""
+
+        if self.use_llm and self.ollama_client is not None:
+            try:
+                resp = self.ollama_client.chat(
+                    model=self.model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "Write a concise, factual 2-sentence manufacturing SOP excerpt "
+                                "that directly answers the user's question."
+                            ),
+                        },
+                        {"role": "user", "content": query},
+                    ],
+                )
+                content = resp.get("message", {}).get("content", "").strip()
+                if content:
+                    return content
+            except Exception:
+                pass
+
+        expanded = self.expand_abbreviations(query).strip()
+        return (
+            f"Standard Operating Procedure Reference: {expanded}. "
+            "Follow approved safety, quality, and equipment verification steps."
+        )

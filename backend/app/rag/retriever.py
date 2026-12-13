@@ -5,6 +5,7 @@ from app.db.models import DocumentVersion, User
 from app.rag.bm25 import BM25Index
 from app.rag.metadata_store import MetadataStore
 from app.rag.query_rewriter import QueryRewriter
+from app.rag.reranker import Reranker
 from app.rag.vector_store import VectorStore
 
 
@@ -15,11 +16,13 @@ class HybridRetriever:
         bm25_index: BM25Index,
         query_rewriter: Optional[QueryRewriter] = None,
         metadata_store: Optional[MetadataStore] = None,
+        reranker: Optional[Reranker] = None,
     ):
         self.vector_store = vector_store
         self.bm25_index = bm25_index
         self.query_rewriter = query_rewriter or QueryRewriter(use_llm=False)
         self.metadata_store = metadata_store
+        self.reranker = reranker or Reranker(use_cross_encoder=False)
 
     def retrieve(
         self,
@@ -30,10 +33,13 @@ class HybridRetriever:
         include_historical: bool = False,
     ) -> List[Dict[str, Any]]:
         queries = self.query_rewriter.rewrite(query) or [query]
+        hyde_passage = self.query_rewriter.generate_hyde_passage(query)
         rank_lists: List[List[Dict[str, Any]]] = []
         for q in queries:
             rank_lists.append(self.vector_store.query(q, departments=None, top_k=top_k * 2))
             rank_lists.append(self.bm25_index.query(q, departments=None, top_k=top_k * 2))
+        if hyde_passage:
+            rank_lists.append(self.vector_store.query(hyde_passage, departments=None, top_k=top_k * 2))
 
         # Reciprocal Rank Fusion (RRF)
         rrf_scores: Dict[str, float] = {}
@@ -58,6 +64,7 @@ class HybridRetriever:
                 continue
             item["metadata"]["approval_status"] = version.approval_status
             item["metadata"]["safety_critical"] = version.safety_critical
+            item["rrf_score"] = rrf_scores.get(item["chunk_id"], 0.0)
 
             parent_id = item["metadata"].get("parent_id")
             if self.metadata_store is not None and parent_id:
@@ -70,7 +77,7 @@ class HybridRetriever:
                     seen_parents.add(parent_id)
 
             verified.append(item)
-            if len(verified) >= top_k:
+            if len(verified) >= top_k * 2:
                 break
 
-        return verified
+        return self.reranker.rerank(query, verified, top_k=top_k)

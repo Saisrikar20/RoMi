@@ -157,12 +157,13 @@ def chunk_parent_child(
                 )
             )
             child_texts = _split_windows(p_text, child_size, child_overlap)
+            prefix = f"[Document: {title} | Dept: {department} | v{version_label} | Page {page_number}] "
             for c_idx, c_text in enumerate(child_texts):
                 children.append(
                     ChildChunk(
                         chunk_id=f"{parent_id}_c{c_idx}",
                         parent_id=parent_id,
-                        text=c_text,
+                        text=f"{prefix}{c_text}",
                         document_id=document_id,
                         version_id=version_id,
                         title=title,

@@ -1,5 +1,6 @@
 import json
 import uuid
+import asyncio
 import sqlite3
 from typing import AsyncGenerator, List
 import ollama
@@ -24,6 +25,7 @@ class RoMiAgent:
     def __init__(self, retriever: HybridRetriever):
         self.retriever = retriever
         self.client = ollama.AsyncClient(host=settings.ollama_base_url)
+        self._semaphore = asyncio.Semaphore(settings.max_concurrent_chats)
 
     async def stream_chat(
         self,
@@ -33,7 +35,10 @@ class RoMiAgent:
         include_historical: bool = False,
     ) -> AsyncGenerator[str, None]:
         surface_id = f"romi-{uuid.uuid4().hex[:8]}"
-        chunks = self.retriever.retrieve(db, user, query, top_k=5, include_historical=include_historical)
+        async with self._semaphore:
+            chunks = await asyncio.to_thread(
+                self.retriever.retrieve, db, user, query, top_k=5, include_historical=include_historical
+            )
 
         if not chunks:
             messages = build_answer_surface(

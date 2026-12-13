@@ -1,47 +1,40 @@
 # RoMi — Enterprise Manufacturing Knowledge Intelligence System
 
-**RoMi** is an on-premises, hybrid-RAG manufacturing knowledge assistant built with **A2UI (Agent-to-User Interface)**, **Docling + PyMuPDF + Tesseract OCR**, **ChromaDB + BM25 hybrid retrieval**, **PostgreSQL/SQLite RBAC & document governance**, and **local Ollama models**.
-
-Designed following **PRD v2.0 (Production Specification)** using a **Waterfall** engineering workflow:
-1. **Requirements & Specification** (`IMPLEMENTATION_PLAN.md` & PRD v2.0)
-2. **System Design** ([`docs/SDD.md`](docs/SDD.md))
-3. **Implementation** (`backend/` & `frontend/`)
-4. **Verification & Testing** (`pytest` acceptance & security suites + `npm run build`)
+**RoMi** is an on-premises, hybrid-RAG manufacturing knowledge assistant built with the **AG-UI protocol**, **A2UI (Agent-to-User Interface)** declarative surfaces, **Docling + PyMuPDF OCR**, **ChromaDB + BM25 + Reranker**, **Parent-Child Chunking + HyDE**, and **local Ollama models**.
 
 ---
 
 ## Key Capabilities
 
-- **Zero External APIs (Self-Hosted)**: All inference, embeddings, and OCR run locally via Ollama, Docling, and PyMuPDF.
-- **A2UI Generative UI**: RoMi streams declarative A2UI JSON surfaces (`surfaceUpdate`, `dataModelUpdate`, `beginRendering`) to a React A2UI renderer for interactive answer cards, citations, abstention notices, and follow-up actions.
-- **Hybrid Retrieval + Defense-in-Depth RBAC**:
-  - Vector search (ChromaDB) + keyword search (BM25) with department & approval-status filtering.
-  - Pre-prompt PostgreSQL/SQLite policy re-verification (`AUTH-07`) and existence non-disclosure (`AUTH-08`).
-- **Document Lifecycle & Governance**:
-  - Full state machine: `Draft → Processing → Pending approval → Approved → Superseded | Obsolete | Withdrawn` (plus `Failed` / `Quarantined`).
-  - Separation of duties (`AUTH-04`): uploaders cannot approve their own versions.
-  - Atomic supersession (`DOC-03`) and conflict reporting (`DOC-08`).
-- **Multi-Format Ingestion & Hybrid OCR**:
-  - Supports **PDF** (Docling primary, PyMuPDF text-layer fallback, OCR for scanned pages), **DOCX**, **XLSX** (preserving sheet, header, unit, and formula context), and **PPTX**.
-  - Deterministic answer verification, citation resolution, and safe abstention (`G02`, `US-05`).
+- **100% Self-Hosted (Zero External APIs)**: All LLM inference, embeddings, OCR, and vector storage run locally via Ollama, Docling, PyMuPDF, ChromaDB, and SQLite.
+- **AG-UI + A2UI Modern Chat UI**:
+  - `/api/agui/chat` streams standard AG-UI SSE events (`RUN_STARTED`, `TEXT_MESSAGE_*`, `STATE_SNAPSHOT`, `CUSTOM` A2UI surfaces, `RUN_FINISHED`).
+  - React + TypeScript + Vite frontend with white glassmorphism styling, `lucide-react` icons, `react-markdown` formatting, Document Preview modal, and Feedback & Audit viewer.
+- **Separate Ingestion & Retrieval Pipelines**:
+  - **Ingestion** (`backend/app/rag/ingestion.py`): Staged, SHA-256 idempotent pipeline (`validate → extract → normalize → parent-child chunk → index`) supporting **PDF** (PyMuPDF + Docling OCR), **DOCX**, **XLSX**, **PPTX**, **TXT**, and **MD**, plus an optional P2 `ColPaliIndex` adapter.
+  - **Retrieval** (`backend/app/rag/retriever.py`): `QueryRewriter` + **HyDE** → **ChromaDB** + **BM25** (RRF fusion) → **Reranker** → Parent-chunk expansion via SQLite `MetadataStore`.
+- **PRD v2.0 Concurrency & Evaluation**:
+  - Non-blocking `asyncio.to_thread` retrieval + `asyncio.Semaphore(15)` for 15 concurrent active requests (`G04`).
+  - Golden Evaluation Suite (`backend/eval/run_eval.py`) measuring Recall@5, MRR, Citation Correctness, and Abstention Accuracy.
+- **Repository Branches**:
+  - `main`: Auto-approves uploaded documents for immediate Q&A across all authenticated users.
+  - `approval`: Full document approval workflow (`Pending approval → Approved / Draft`) with separation of duties (`AUTH-04`).
 
 ---
 
 ## Quick Start
 
 ### Prerequisites
-- **Python 3.11+**
+- **Python 3.13** (`py -3.13`) and **`uv`**
 - **Node.js 20+**
-- **Ollama** running locally (`ollama serve`) with a chat model (e.g., `llama3.2`) and embedding model (`nomic-embed-text`).
+- **Ollama** running locally (`ollama serve`) with `llama3:latest` and `nomic-embed-text`
 
 ### 1. Backend Setup
 ```powershell
 cd backend
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
+uv pip install --python "C:\Users\saisr\AppData\Local\Programs\Python\Python313\python.exe" -r requirements.txt
 copy .env.example .env
-uvicorn app.main:app --reload --port 8000
+py -3.13 -m uvicorn app.main:app --port 8000
 ```
 
 ### 2. Frontend Setup
@@ -50,9 +43,10 @@ cd frontend
 npm install
 npm run dev
 ```
+Open `http://localhost:5173/` in your browser.
 
 ### 3. Run Automated Tests
 ```powershell
 cd backend
-pytest -v
+python -m unittest tests/test_rag_eval.py tests/test_concurrency_15.py tests/test_parent_child_chunking.py tests/test_ingestion_and_rewriter.py -v
 ```

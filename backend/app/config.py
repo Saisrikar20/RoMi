@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     max_failed_logins: int = 5
     lockout_minutes: int = 15
     enable_colpali: bool = False
+    max_concurrent_chats: int = 15
 
 
 settings = Settings()

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 import uuid
@@ -70,9 +71,15 @@ async def stream_agui_chat(
         return
 
     try:
-        chunks = agent.retriever.retrieve(
-            db, user, query, top_k=5, include_historical=req.include_historical
-        )
+        async with agent._semaphore:
+            chunks = await asyncio.to_thread(
+                agent.retriever.retrieve,
+                db,
+                user,
+                query,
+                top_k=5,
+                include_historical=req.include_historical,
+            )
 
         yield format_sse_event(
             {
