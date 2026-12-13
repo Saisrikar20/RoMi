@@ -1,4 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
+import {
+  FileText,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Square,
+  Upload,
+  X,
+} from "lucide-react";
 import { A2UIRenderer, A2UISurfaceState } from "./a2ui/A2UIRenderer";
 import { streamAGUIChat } from "./agui/client";
 
@@ -28,6 +39,15 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [threadId, setThreadId] = useState<string>(() => crypto.randomUUID());
+  const [includeHistorical, setIncludeHistorical] = useState(false);
+
+  const [previewDoc, setPreviewDoc] = useState<any | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [feedbackList, setFeedbackList] = useState<any[]>([]);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
 
   const [docs, setDocs] = useState<any[]>([]);
   const [uploadTitle, setUploadTitle] = useState("");
@@ -154,6 +174,7 @@ export default function App() {
           message: trimmed,
           token,
           threadId,
+          include_historical: includeHistorical,
           signal: controller.signal,
         },
         {
@@ -221,6 +242,47 @@ export default function App() {
     setMessages([]);
     setThreadId(crypto.randomUUID());
     setLoading(false);
+  };
+
+  const openDocPreview = async (doc: any) => {
+    setPreviewDoc({ title: doc.title, version_label: doc.version_label, loading: true });
+    setPreviewLoading(true);
+    try {
+      const res = await fetch(`/api/documents/${doc.version_id}/preview`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPreviewDoc(data);
+      } else {
+        setPreviewDoc({ title: doc.title, error: `Failed to load preview (HTTP ${res.status})` });
+      }
+    } catch {
+      setPreviewDoc({ title: doc.title, error: "Network error loading preview" });
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const openAuditModal = async () => {
+    setAuditOpen(true);
+    setAuditLoading(true);
+    try {
+      const [fbRes, audRes] = await Promise.all([
+        fetch("/api/feedback", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        fetch("/api/audit", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+      ]);
+      if (fbRes && fbRes.ok) {
+        const fbData = await fbRes.json();
+        setFeedbackList(fbData.feedback || fbData.items || []);
+      }
+      if (audRes && audRes.ok) {
+        const audData = await audRes.json();
+        setAuditLogs(audData.logs || audData.audit || []);
+      }
+    } finally {
+      setAuditLoading(false);
+    }
   };
 
   const handleA2UIAction = async (
@@ -323,6 +385,7 @@ export default function App() {
             className="btn-ghost btn-sm"
             onClick={() => setToken("")}
           >
+            <LogOut size={14} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
             Sign out
           </button>
         </div>
@@ -348,6 +411,7 @@ export default function App() {
               required
             />
             <button type="submit" disabled={uploading}>
+              <Upload size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
               {uploading ? "Uploading..." : "Upload & Index"}
             </button>
           </form>
@@ -362,6 +426,7 @@ export default function App() {
               className="btn-ghost btn-sm"
               onClick={() => fetchDocs()}
             >
+              <RefreshCw size={13} style={{ marginRight: "0.25rem", verticalAlign: "-2px" }} />
               Refresh
             </button>
           </div>
@@ -370,8 +435,18 @@ export default function App() {
               <div className="empty-docs">No documents indexed yet.</div>
             ) : (
               docs.map((d) => (
-                <div key={d.id} className="doc-item">
-                  <div className="doc-title">{d.title}</div>
+                <div
+                  key={d.id}
+                  className="doc-item doc-item-clickable"
+                  onClick={() => openDocPreview(d)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === "Enter" && openDocPreview(d)}
+                >
+                  <div className="doc-title" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                    <FileText size={14} style={{ color: "#2563eb", flexShrink: 0 }} />
+                    <span>{d.title}</span>
+                  </div>
                   <div className="doc-meta">
                     <span className="status-pill">{d.approval_status}</span>
                     <span>v{d.version_label}</span>
@@ -388,15 +463,23 @@ export default function App() {
         <header className="chat-header">
           <div className="chat-header-left">
             <h2>RoMi AG-UI Workspace</h2>
-            <span className="thread-badge">Thread {threadId.slice(0, 8)}</span>
           </div>
           <div className="chat-header-right">
             {loading && <span className="streaming-pill">Streaming</span>}
             <button
               type="button"
               className="btn-secondary btn-sm"
+              onClick={openAuditModal}
+            >
+              <ShieldAlert size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
+              Feedback &amp; Audit
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
               onClick={handleNewChat}
             >
+              <Plus size={14} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
               New Chat
             </button>
           </div>
@@ -435,13 +518,13 @@ export default function App() {
                   <div className="user-bubble">{m.text}</div>
                 ) : (
                   <div className="assistant-block">
-                    {m.text && (
+                    {!m.surface && m.text && (
                       <div className="assistant-text">
                         {m.text}
                         {m.streaming && <span className="cursor-blink" />}
                       </div>
                     )}
-                    {!m.text && m.streaming && (
+                    {!m.surface && !m.text && m.streaming && (
                       <div className="assistant-thinking">
                         Thinking<span className="cursor-blink" />
                       </div>
@@ -462,6 +545,14 @@ export default function App() {
         </div>
 
         <form onSubmit={sendChat} className="chat-input-bar">
+          <label className="historical-toggle" title="Include historical/superseded document versions">
+            <input
+              type="checkbox"
+              checked={includeHistorical}
+              onChange={(e) => setIncludeHistorical(e.target.checked)}
+            />
+            <span>Include Historical</span>
+          </label>
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -474,14 +565,123 @@ export default function App() {
               className="btn-danger"
               onClick={handleStop}
             >
+              <Square size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
               Stop
             </button>
           ) : (
             <button type="submit" disabled={!query.trim()}>
+              <Send size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
               Send
             </button>
           )}
         </form>
+
+        {previewDoc && (
+          <div className="modal-backdrop" onClick={() => setPreviewDoc(null)}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <h3>{previewDoc.title || "Document Preview"}</h3>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => setPreviewDoc(null)}
+                  aria-label="Close preview"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              {previewLoading ? (
+                <div className="modal-body">Loading preview...</div>
+              ) : previewDoc.error ? (
+                <div className="modal-body error">{previewDoc.error}</div>
+              ) : (
+                <div className="modal-body">
+                  <div className="doc-meta" style={{ marginBottom: "0.75rem" }}>
+                    {previewDoc.department && <span>Dept: {previewDoc.department}</span>}
+                    {previewDoc.version_label && <span>v{previewDoc.version_label}</span>}
+                    {previewDoc.page_count != null && <span>{previewDoc.page_count} pages</span>}
+                  </div>
+                  <div className="preview-chunks">
+                    {(previewDoc.chunks || previewDoc.preview || []).length === 0 ? (
+                      <div className="empty-docs">No extracted text chunks available.</div>
+                    ) : (
+                      (previewDoc.chunks || previewDoc.preview || []).map((c: any, idx: number) => (
+                        <div key={c.chunk_id || idx} className="preview-chunk">
+                          <div className="preview-chunk-meta">
+                            Page {c.page_number ?? idx + 1}
+                          </div>
+                          <div className="preview-chunk-text">{c.text || c.snippet || ""}</div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {auditOpen && (
+          <div className="modal-backdrop" onClick={() => setAuditOpen(false)}>
+            <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <h3>Feedback &amp; Audit Log</h3>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => setAuditOpen(false)}
+                  aria-label="Close audit modal"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="modal-body">
+                {auditLoading ? (
+                  <div>Loading feedback and audit records...</div>
+                ) : (
+                  <div className="audit-sections">
+                    <div>
+                      <h4 className="audit-heading">Flagged Answers ({feedbackList.length})</h4>
+                      {feedbackList.length === 0 ? (
+                        <div className="empty-docs">No flagged answers.</div>
+                      ) : (
+                        <div className="audit-list">
+                          {feedbackList.map((f: any, idx: number) => (
+                            <div key={f.id || idx} className="audit-item">
+                              <div className="audit-item-top">
+                                <strong>{f.status || "Open"}</strong>
+                                <span>{f.reason || "Flagged"}</span>
+                              </div>
+                              <div className="snippet">{f.answer || f.question || ""}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <h4 className="audit-heading">Audit Events ({auditLogs.length})</h4>
+                      {auditLogs.length === 0 ? (
+                        <div className="empty-docs">No audit events recorded.</div>
+                      ) : (
+                        <div className="audit-list">
+                          {auditLogs.map((a: any, idx: number) => (
+                            <div key={a.id || idx} className="audit-item">
+                              <div className="audit-item-top">
+                                <strong>{a.action || a.event_type || "Event"}</strong>
+                                <span>{a.username || a.actor || ""}</span>
+                              </div>
+                              {a.details && <div className="snippet">{String(a.details)}</div>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );

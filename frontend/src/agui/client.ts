@@ -63,6 +63,7 @@ export async function streamAGUIChat(
     message: string;
     token: string;
     threadId?: string;
+    include_historical?: boolean;
     signal?: AbortSignal;
   },
   callbacks: StreamCallbacks
@@ -76,6 +77,7 @@ export async function streamAGUIChat(
     body: JSON.stringify({
       message: params.message,
       threadId: params.threadId,
+      include_historical: params.include_historical ?? false,
     }),
     signal: params.signal,
   });

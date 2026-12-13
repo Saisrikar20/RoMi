@@ -18,10 +18,13 @@ class BM25Index:
         for cid in to_del:
             del self._chunks[cid]
 
-    def query(self, query_text: str, departments: List[str], top_k: int = 8) -> List[Dict[str, Any]]:
-        if not departments:
+    def query(self, query_text: str, departments: List[str] | None, top_k: int = 8) -> List[Dict[str, Any]]:
+        if departments is None:
+            allowed = list(self._chunks.values())
+        elif not departments:
             return []
-        allowed = [c for c in self._chunks.values() if c.department in departments]
+        else:
+            allowed = [c for c in self._chunks.values() if c.department in departments]
         if not allowed:
             return []
 

@@ -49,20 +49,23 @@ class VectorStore:
     def delete_version(self, version_id: str) -> None:
         self.collection.delete(where={"version_id": version_id})
 
-    def query(self, query_text: str, departments: List[str], top_k: int = 8) -> List[Dict[str, Any]]:
-        if not departments:
-            return []
+    def query(self, query_text: str, departments: List[str] | None, top_k: int = 8) -> List[Dict[str, Any]]:
         q_emb = self._embed([query_text])[0]
-        where_filter: Dict[str, Any] = (
-            {"department": departments[0]}
-            if len(departments) == 1
-            else {"department": {"$in": departments}}
-        )
-        res = self.collection.query(
-            query_embeddings=[q_emb],
-            n_results=top_k,
-            where=where_filter,
-        )
+        if departments is None:
+            res = self.collection.query(query_embeddings=[q_emb], n_results=top_k)
+        elif not departments:
+            return []
+        else:
+            where_filter: Dict[str, Any] = (
+                {"department": departments[0]}
+                if len(departments) == 1
+                else {"department": {"$in": departments}}
+            )
+            res = self.collection.query(
+                query_embeddings=[q_emb],
+                n_results=top_k,
+                where=where_filter,
+            )
         hits: List[Dict[str, Any]] = []
         ids = res.get("ids", [[]])[0]
         docs = res.get("documents", [[]])[0]

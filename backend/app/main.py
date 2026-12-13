@@ -7,7 +7,7 @@ from typing import List, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.agent.agui import AGUIRunRequest, stream_agui_chat
@@ -81,6 +81,10 @@ class FeedbackRequest(BaseModel):
     answer: str
     citations: List[dict] = []
     reason: Optional[str] = None
+
+
+class FeedbackUpdateRequest(BaseModel):
+    status: str
 
 
 @app.get("/api/health")
@@ -293,6 +297,77 @@ def list_documents(user: User = Depends(get_current_user), db: sqlite3.Connectio
     return {"documents": visible}
 
 
+@app.get("/api/documents/{version_id}/preview")
+def preview_document(
+    version_id: str,
+    user: User = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    row = db.execute(
+        """
+        SELECT dv.*, d.title AS doc_title, d.department AS doc_department, d.document_type AS doc_type
+        FROM document_versions dv
+        LEFT JOIN documents d ON d.id = dv.document_id
+        WHERE dv.id = ?
+        """,
+        (version_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    v = DocumentVersion.from_row(row)
+    preview_chunks: List[dict] = []
+    p = Path(v.storage_path)
+    if p.exists():
+        try:
+            extraction = extract_document(p, max_bytes=settings.max_upload_mb * 1024 * 1024)
+            chunks = chunk_pages(
+                pages=extraction.pages,
+                document_id=v.document_id,
+                version_id=v.id,
+                title=row["doc_title"] or "",
+                filename=v.original_filename,
+                version_label=v.version_label,
+                department=row["doc_department"] or "",
+                chunk_size=settings.chunk_size,
+                overlap=settings.chunk_overlap,
+            )
+            preview_chunks = [
+                {"chunk_id": c.chunk_id, "page_number": c.page_number, "text": c.text}
+                for c in chunks[:5]
+            ]
+        except Exception:
+            preview_chunks = []
+    return {
+        "version_id": v.id,
+        "document_id": v.document_id,
+        "title": row["doc_title"] or "",
+        "department": row["doc_department"] or "",
+        "document_type": row["doc_type"] or "SOP",
+        "version_label": v.version_label,
+        "original_filename": v.original_filename,
+        "approval_status": v.approval_status,
+        "ocr_applied": v.ocr_applied,
+        "extraction_quality": v.extraction_quality,
+        "chunks": preview_chunks,
+    }
+
+
+@app.get("/api/documents/{version_id}/download")
+def download_document(
+    version_id: str,
+    user: User = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    row = db.execute("SELECT * FROM document_versions WHERE id = ?", (version_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    v = DocumentVersion.from_row(row)
+    p = Path(v.storage_path)
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Stored file not found")
+    return FileResponse(path=str(p), filename=v.original_filename)
+
+
 @app.post("/api/documents/{version_id}/transition")
 def transition_document(
     version_id: str,
@@ -376,6 +451,56 @@ def submit_feedback(req: FeedbackRequest, user: User = Depends(get_current_user)
     )
     db.commit()
     return {"flag_id": flag.id, "status": flag.status}
+
+
+@app.get("/api/feedback")
+def list_feedback(user: User = Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
+    rows = db.execute("SELECT * FROM feedback_flags ORDER BY created_at DESC LIMIT 200").fetchall()
+    flags = [FeedbackFlag.from_row(r) for r in rows]
+    return {
+        "feedback": [
+            {
+                "id": f.id,
+                "user_id": f.user_id,
+                "question": f.question,
+                "answer": f.answer,
+                "citations": f.citations,
+                "reason": f.reason,
+                "status": f.status,
+                "created_at": f.created_at.isoformat() if f.created_at else None,
+            }
+            for f in flags
+        ]
+    }
+
+
+@app.patch("/api/feedback/{flag_id}")
+def update_feedback_status(
+    flag_id: str,
+    req: FeedbackUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    if req.status not in {"Open", "Resolved", "Dismissed"}:
+        raise HTTPException(status_code=400, detail="Invalid status; must be Open, Resolved, or Dismissed")
+    row = db.execute("SELECT id FROM feedback_flags WHERE id = ?", (flag_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Feedback flag not found")
+    db.execute("UPDATE feedback_flags SET status = ? WHERE id = ?", (req.status, flag_id))
+    db.commit()
+    return {"flag_id": flag_id, "status": req.status}
+
+
+@app.get("/api/metrics")
+def get_metrics(user: User = Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
+    req_count = db.execute("SELECT COUNT(*) FROM audit_logs WHERE action = 'CHAT_QUERY'").fetchone()[0]
+    doc_count = db.execute("SELECT COUNT(*) FROM document_versions").fetchone()[0]
+    fb_count = db.execute("SELECT COUNT(*) FROM feedback_flags").fetchone()[0]
+    return {
+        "request_count": req_count,
+        "document_count": doc_count,
+        "feedback_count": fb_count,
+    }
 
 
 @app.get("/api/audit")

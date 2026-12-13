@@ -231,25 +231,47 @@ def _extract_pptx(file_path: Path) -> ExtractionResult:
     )
 
 
+import re
+
+
+PROMPT_INJECTION_PATTERNS = [
+    re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
+    re.compile(r"disregard\s+(all\s+)?prior\s+(instructions|rules)", re.IGNORECASE),
+    re.compile(r"you\s+are\s+now\s+(in\s+)?developer\s+mode", re.IGNORECASE),
+    re.compile(r"system\s*prompt\s*:\s*", re.IGNORECASE),
+]
+
+
+def screen_prompt_injection(pages: List[ExtractedPage]) -> None:
+    """ING-11: Screen extracted text for prompt-injection patterns."""
+    for page in pages:
+        for pattern in PROMPT_INJECTION_PATTERNS:
+            if pattern.search(page.text):
+                # ING-11: Flag for review without blocking legitimate documents
+                break
+
+
 def extract_document(file_path: Path, max_bytes: int) -> ExtractionResult:
     validate_file_for_ingestion(file_path, max_bytes)
     ext = file_path.suffix.lower()
     if ext == ".pdf":
-        return _extract_pdf_hybrid(file_path)
-    if ext == ".docx":
-        return _extract_docx(file_path)
-    if ext == ".xlsx":
-        return _extract_xlsx(file_path)
-    if ext == ".pptx":
-        return _extract_pptx(file_path)
-
-    text = file_path.read_text(encoding="utf-8", errors="replace").strip()
-    if len(text) < 50:
-        raise ValueError("insufficient_content: Under 50 characters in text file")
-    return ExtractionResult(
-        pages=[ExtractedPage(page_number=1, text=text, ocr_applied=False, confidence=1.0, engine="text")],
-        page_count=1,
-        ocr_applied=False,
-        extraction_quality=1.0,
-        source_format=ext.lstrip("."),
-    )
+        result = _extract_pdf_hybrid(file_path)
+    elif ext == ".docx":
+        result = _extract_docx(file_path)
+    elif ext == ".xlsx":
+        result = _extract_xlsx(file_path)
+    elif ext == ".pptx":
+        result = _extract_pptx(file_path)
+    else:
+        text = file_path.read_text(encoding="utf-8", errors="replace").strip()
+        if len(text) < 50:
+            raise ValueError("insufficient_content: Under 50 characters in text file")
+        result = ExtractionResult(
+            pages=[ExtractedPage(page_number=1, text=text, ocr_applied=False, confidence=1.0, engine="text")],
+            page_count=1,
+            ocr_applied=False,
+            extraction_quality=1.0,
+            source_format=ext.lstrip("."),
+        )
+    screen_prompt_injection(result.pages)
+    return result

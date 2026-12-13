@@ -16,7 +16,7 @@ Rules:
 2. Never invent machine IDs, procedures, or specifications.
 3. If the context does not contain the answer, state that clearly and abstain.
 4. Cite sources by document title, version, and page number.
-5. If two approved documents disagree, report both sources and the conflict without choosing one.
+5. [DOC-08] If two approved documents disagree, explicitly report the conflict ("Conflict detected between ..."), state both values/procedures with their document titles, versions, and page numbers, and do not choose one over the other.
 """
 
 
@@ -70,12 +70,21 @@ class RoMiAgent:
                 delta = part.get("message", {}).get("content", "")
                 if delta:
                     full_answer += delta
+                    lower_ans = full_answer.lower()
+                    is_abstained = any(
+                        phrase in lower_ans
+                        for phrase in (
+                            "does not contain",
+                            "could not find",
+                            "not mentioned in the provided context",
+                        )
+                    )
                     for msg in build_answer_surface(
                         surface_id=surface_id,
                         answer_text=full_answer,
-                        citations=citations,
-                        abstained=False,
-                        warning=warning,
+                        citations=[] if is_abstained else citations,
+                        abstained=is_abstained,
+                        warning=None if is_abstained else warning,
                     ):
                         yield f"data: {json.dumps(msg)}\n\n"
         except Exception as exc:

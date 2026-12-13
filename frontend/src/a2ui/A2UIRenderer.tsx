@@ -1,4 +1,6 @@
 import React from "react";
+import ReactMarkdown from "react-markdown";
+import { FileText, Flag, Sparkles } from "lucide-react";
 
 export interface A2UIComponent {
   id: string;
@@ -68,7 +70,7 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
       const hint = comp.Text.usageHint || "body";
       return (
         <div key={id} className={`a2ui-text a2ui-text-${hint}`}>
-          {String(text)}
+          <ReactMarkdown>{String(text)}</ReactMarkdown>
         </div>
       );
     }
@@ -77,6 +79,7 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
       const actionName = comp.Button.action?.name || "action";
       const actionContext = comp.Button.action?.context || comp.Button.action?.payload;
       const variant = actionName === "flag_answer" ? "a2ui-btn-danger" : "a2ui-btn-secondary";
+      const Icon = actionName === "flag_answer" ? Flag : Sparkles;
       return (
         <button
           key={id}
@@ -84,6 +87,7 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
           className={`a2ui-btn ${variant}`}
           onClick={() => onAction(actionName, surface.dataModel, actionContext)}
         >
+          <Icon size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
           {comp.Button.child ? renderNode(comp.Button.child) : actionName}
         </button>
       );
@@ -105,6 +109,7 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
             {items.map((c: any, idx: number) => (
               <li key={c.chunk_id || idx} className="a2ui-citation-item">
                 <div className="a2ui-citation-header">
+                  <FileText size={14} style={{ color: "#0284c7", flexShrink: 0 }} />
                   <span className="a2ui-citation-source">{c.title || "Document"}</span>
                   <span className="a2ui-citation-meta">
                     {c.version_label ? `v${c.version_label}` : ""}
