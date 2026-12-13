@@ -14,7 +14,11 @@ export interface A2UISurfaceState {
 
 interface Props {
   surface: A2UISurfaceState;
-  onAction: (actionName: string, dataModel: Record<string, any>) => void;
+  onAction: (
+    actionName: string,
+    dataModel: Record<string, any>,
+    actionContext?: Record<string, any>
+  ) => void;
 }
 
 function resolveValue(val: any, dataModel: Record<string, any>): any {
@@ -71,15 +75,22 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
 
     if (comp.Button) {
       const actionName = comp.Button.action?.name || "action";
+      const actionContext = comp.Button.action?.context || comp.Button.action?.payload;
+      const variant = actionName === "flag_answer" ? "a2ui-btn-danger" : "a2ui-btn-secondary";
       return (
         <button
           key={id}
-          className="a2ui-btn"
-          onClick={() => onAction(actionName, surface.dataModel)}
+          type="button"
+          className={`a2ui-btn ${variant}`}
+          onClick={() => onAction(actionName, surface.dataModel, actionContext)}
         >
           {comp.Button.child ? renderNode(comp.Button.child) : actionName}
         </button>
       );
+    }
+
+    if (comp.Divider) {
+      return <hr key={id} className="a2ui-divider" />;
     }
 
     if (comp.List) {
@@ -87,13 +98,21 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
       if (!Array.isArray(items) || items.length === 0) return null;
       return (
         <div key={id} className="a2ui-citations">
-          <div className="a2ui-citations-title">Sources & Citations</div>
-          <ul>
+          <div className="a2ui-citations-title">
+            Sources &amp; Citations ({items.length})
+          </div>
+          <ul className="a2ui-citations-list">
             {items.map((c: any, idx: number) => (
               <li key={c.chunk_id || idx} className="a2ui-citation-item">
-                <strong>{c.title}</strong> (v{c.version_label}, p.{c.page_number})
-                {c.ocr_applied ? <span className="badge">OCR</span> : null}
-                <div className="snippet">{c.snippet}</div>
+                <div className="a2ui-citation-header">
+                  <span className="a2ui-citation-source">{c.title || "Document"}</span>
+                  <span className="a2ui-citation-meta">
+                    {c.version_label ? `v${c.version_label}` : ""}
+                    {c.page_number ? ` · p.${c.page_number}` : ""}
+                  </span>
+                  {c.ocr_applied ? <span className="badge">OCR</span> : null}
+                </div>
+                {c.snippet ? <div className="snippet">{c.snippet}</div> : null}
               </li>
             ))}
           </ul>
@@ -103,6 +122,10 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
 
     return null;
   };
+
+  if (!surface.root || !surface.components[surface.root]) {
+    return null;
+  }
 
   return <div className="a2ui-surface">{renderNode(surface.root)}</div>;
 };

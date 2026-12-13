@@ -1,152 +1,240 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { A2UIRenderer, A2UISurfaceState } from "./a2ui/A2UIRenderer";
+import { streamAGUIChat } from "./agui/client";
 
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
-  text?: string;
+  text: string;
   surface?: A2UISurfaceState;
+  streaming?: boolean;
+  error?: string;
 }
+
+const STARTER_PROMPTS = [
+  "What are the safety procedures for equipment lockout?",
+  "Summarize the latest manufacturing SOP updates.",
+  "Which documents require approval in Manufacturing?",
+];
 
 export default function App() {
   const [token, setToken] = useState<string>("");
   const [username, setUsername] = useState("operator1");
   const [password, setPassword] = useState("Password123!");
   const [authError, setAuthError] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
 
   const [query, setQuery] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
+  const [threadId, setThreadId] = useState<string>(() => crypto.randomUUID());
 
   const [docs, setDocs] = useState<any[]>([]);
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadDept, setUploadDept] = useState("Manufacturing");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadStatus, setUploadStatus] = useState("");
+  const [uploading, setUploading] = useState(false);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
   const handleAuth = async (mode: "login" | "register") => {
     setAuthError("");
-    const res = await fetch(`/api/auth/${mode}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        mode === "register"
-          ? { username, password, roles: ["Employee", "Document manager", "Approver"], departments: ["Manufacturing"] }
-          : { username, password }
-      ),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setAuthError(data.detail || "Authentication failed");
-      return;
+    setAuthLoading(true);
+    try {
+      const res = await fetch(`/api/auth/${mode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          mode === "register"
+            ? {
+                username,
+                password,
+                roles: ["Employee", "Document manager", "Approver"],
+                departments: ["Manufacturing"],
+              }
+            : { username, password }
+        ),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.detail || "Authentication failed");
+        return;
+      }
+      if (mode === "register") {
+        await handleAuth("login");
+        return;
+      }
+      setToken(data.access_token);
+      fetchDocs(data.access_token);
+    } catch {
+      setAuthError("Network error while authenticating");
+    } finally {
+      setAuthLoading(false);
     }
-    if (mode === "register") {
-      await handleAuth("login");
-      return;
-    }
-    setToken(data.access_token);
-    fetchDocs(data.access_token);
   };
 
   const fetchDocs = async (tok = token) => {
-    const res = await fetch("/api/documents", {
-      headers: { Authorization: `Bearer ${tok}` },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setDocs(data.documents || []);
+    if (!tok) return;
+    try {
+      const res = await fetch("/api/documents", {
+        headers: { Authorization: `Bearer ${tok}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setDocs(data.documents || []);
+      }
+    } catch {
+      // ignore fetch errors
     }
   };
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadFile || !uploadTitle) return;
+    if (!uploadFile || !uploadTitle.trim() || uploading) return;
+    setUploading(true);
     setUploadStatus("Uploading & running hybrid OCR...");
-    const form = new FormData();
-    form.append("file", uploadFile);
-    form.append("title", uploadTitle);
-    form.append("department", uploadDept);
-    const res = await fetch("/api/documents/upload", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setUploadStatus(`Error: ${data.detail}`);
-      return;
+    try {
+      const form = new FormData();
+      form.append("file", uploadFile);
+      form.append("title", uploadTitle.trim());
+      form.append("department", uploadDept.trim() || "Manufacturing");
+      const res = await fetch("/api/documents/upload", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUploadStatus(`Error: ${data.detail || "Upload failed"}`);
+        return;
+      }
+      setUploadStatus(
+        `Indexed (${data.approval_status}, ${data.page_count} pages)`
+      );
+      setUploadTitle("");
+      setUploadFile(null);
+      fetchDocs();
+    } catch {
+      setUploadStatus("Error: Network failure during upload");
+    } finally {
+      setUploading(false);
     }
-    setUploadStatus(`Indexed (${data.approval_status}, ${data.page_count} pages)`);
-    fetchDocs();
+  };
+
+  const sendMessageText = async (textToSend: string) => {
+    const trimmed = textToSend.trim();
+    if (!trimmed || loading) return;
+
+    const userMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      text: trimmed,
+    };
+    const assistantId = crypto.randomUUID();
+    setMessages((prev) => [
+      ...prev,
+      userMsg,
+      { id: assistantId, role: "assistant", text: "", streaming: true },
+    ]);
+    setQuery("");
+    setLoading(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await streamAGUIChat(
+        {
+          message: trimmed,
+          token,
+          threadId,
+          signal: controller.signal,
+        },
+        {
+          onTextDelta: (delta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, text: m.text + delta } : m
+              )
+            );
+          },
+          onSurfaceUpdate: (surface) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, surface } : m))
+            );
+          },
+          onRunError: (error) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, error, streaming: false } : m
+              )
+            );
+          },
+          onRunFinished: () => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, streaming: false } : m
+              )
+            );
+          },
+        }
+      );
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, error: "Connection interrupted", streaming: false }
+              : m
+          )
+        );
+      }
+    } finally {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId ? { ...m, streaming: false } : m
+        )
+      );
+      setLoading(false);
+      abortRef.current = null;
+    }
   };
 
   const sendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim() || loading) return;
-    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", text: query };
-    const assistantId = crypto.randomUUID();
-    setMessages((prev) => [...prev, userMsg, { id: assistantId, role: "assistant" }]);
-    const currentQuery = query;
-    setQuery("");
-    setLoading(true);
+    await sendMessageText(query);
+  };
 
-    try {
-      const res = await fetch("/api/chat", {
+  const handleStop = () => {
+    abortRef.current?.abort();
+    setLoading(false);
+  };
+
+  const handleNewChat = () => {
+    abortRef.current?.abort();
+    setMessages([]);
+    setThreadId(crypto.randomUUID());
+    setLoading(false);
+  };
+
+  const handleA2UIAction = async (
+    actionName: string,
+    dataModel: Record<string, any>,
+    actionContext?: Record<string, any>
+  ) => {
+    if (actionName === "flag_answer") {
+      await fetch("/api/feedback", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ message: currentQuery }),
-      });
-
-      const reader = res.body?.getReader();
-      const decoder = new TextDecoder();
-      let surfaceState: A2UISurfaceState = {
-        surfaceId: "",
-        root: "root",
-        components: {},
-        dataModel: {},
-      };
-
-      while (reader) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        for (const line of chunk.split("\n")) {
-          if (!line.startsWith("data: ")) continue;
-          const payload = JSON.parse(line.slice(6));
-          if (payload.surfaceUpdate) {
-            surfaceState.surfaceId = payload.surfaceUpdate.surfaceId;
-            for (const c of payload.surfaceUpdate.components) {
-              surfaceState.components[c.id] = c;
-            }
-          }
-          if (payload.dataModelUpdate) {
-            for (const item of payload.dataModelUpdate.contents) {
-              if ("valueString" in item) surfaceState.dataModel[item.key] = item.valueString;
-              if ("valueBoolean" in item) surfaceState.dataModel[item.key] = item.valueBoolean;
-              if ("valueList" in item) surfaceState.dataModel[item.key] = item.valueList;
-            }
-          }
-          if (payload.beginRendering) {
-            surfaceState.root = payload.beginRendering.root;
-          }
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, surface: { ...surfaceState } } : m))
-          );
-        }
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleA2UIAction = async (actionName: string, dataModel: Record<string, any>) => {
-    if (actionName === "flag_answer") {
-      await fetch("/api/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           question: "Flagged via A2UI",
           answer: dataModel.answer || "",
@@ -155,20 +243,68 @@ export default function App() {
         }),
       });
       alert("Answer flagged for review.");
+      return;
+    }
+
+    const followUpPrompt =
+      actionContext?.prompt ||
+      actionContext?.query ||
+      dataModel.followUpPrompt;
+    if (typeof followUpPrompt === "string" && followUpPrompt.trim()) {
+      await sendMessageText(followUpPrompt);
     }
   };
 
   if (!token) {
     return (
-      <div className="auth-container">
-        <h1>RoMi — Manufacturing Knowledge Assistant</h1>
-        <p>Sign in to access approved plant documentation.</p>
-        <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" />
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" />
-        {authError && <div className="error">{authError}</div>}
-        <div className="auth-buttons">
-          <button onClick={() => handleAuth("login")}>Login</button>
-          <button onClick={() => handleAuth("register")}>Register</button>
+      <div className="auth-page">
+        <div className="auth-container">
+          <div className="auth-brand">
+            <div className="brand-dot" />
+            <div>
+              <h1>RoMi Assistant</h1>
+              <p>Enterprise Document Intelligence &amp; AG-UI Chat</p>
+            </div>
+          </div>
+
+          <label className="field-label">
+            Username
+            <input
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="operator1"
+            />
+          </label>
+
+          <label className="field-label">
+            Password
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Password"
+            />
+          </label>
+
+          {authError && <div className="error">{authError}</div>}
+
+          <div className="auth-buttons">
+            <button
+              type="button"
+              disabled={authLoading}
+              onClick={() => handleAuth("login")}
+            >
+              {authLoading ? "Signing in..." : "Sign In"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={authLoading}
+              onClick={() => handleAuth("register")}
+            >
+              Register
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -177,48 +313,174 @@ export default function App() {
   return (
     <div className="app-layout">
       <aside className="sidebar">
-        <h2>RoMi Documents</h2>
-        <form onSubmit={handleUpload} className="upload-form">
-          <input value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} placeholder="Document Title" required />
-          <input value={uploadDept} onChange={(e) => setUploadDept(e.target.value)} placeholder="Department" required />
-          <input type="file" accept=".pdf,.docx,.xlsx,.pptx,.txt,.md" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} required />
-          <button type="submit">Upload & OCR</button>
-          {uploadStatus && <div className="status">{uploadStatus}</div>}
-        </form>
-        <div className="doc-list">
-          {docs.map((d) => (
-            <div key={d.version_id} className="doc-item">
-              <strong>{d.title}</strong> (v{d.version_label})
-              <div className="doc-meta">{d.approval_status} · {d.department}</div>
-            </div>
-          ))}
+        <div className="sidebar-header">
+          <div className="brand-row">
+            <div className="brand-dot" />
+            <span className="brand-title">RoMi</span>
+          </div>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => setToken("")}
+          >
+            Sign out
+          </button>
         </div>
+
+        <section className="sidebar-section">
+          <h3>Upload Document</h3>
+          <form onSubmit={handleUpload} className="upload-form">
+            <input
+              placeholder="Document title"
+              value={uploadTitle}
+              onChange={(e) => setUploadTitle(e.target.value)}
+              required
+            />
+            <input
+              placeholder="Department"
+              value={uploadDept}
+              onChange={(e) => setUploadDept(e.target.value)}
+            />
+            <input
+              type="file"
+              accept=".pdf,.txt,.md,.docx"
+              onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+              required
+            />
+            <button type="submit" disabled={uploading}>
+              {uploading ? "Uploading..." : "Upload & Index"}
+            </button>
+          </form>
+          {uploadStatus && <div className="upload-status">{uploadStatus}</div>}
+        </section>
+
+        <section className="sidebar-section docs-section">
+          <div className="section-header">
+            <h3>Documents ({docs.length})</h3>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => fetchDocs()}
+            >
+              Refresh
+            </button>
+          </div>
+          <div className="doc-list">
+            {docs.length === 0 ? (
+              <div className="empty-docs">No documents indexed yet.</div>
+            ) : (
+              docs.map((d) => (
+                <div key={d.id} className="doc-item">
+                  <div className="doc-title">{d.title}</div>
+                  <div className="doc-meta">
+                    <span className="status-pill">{d.approval_status}</span>
+                    <span>v{d.version_label}</span>
+                    <span>{d.page_count}p</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
       </aside>
 
       <main className="chat-main">
         <header className="chat-header">
-          <strong>RoMi</strong> · A2UI + Hybrid RAG
+          <div className="chat-header-left">
+            <h2>RoMi AG-UI Workspace</h2>
+            <span className="thread-badge">Thread {threadId.slice(0, 8)}</span>
+          </div>
+          <div className="chat-header-right">
+            {loading && <span className="streaming-pill">Streaming</span>}
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={handleNewChat}
+            >
+              New Chat
+            </button>
+          </div>
         </header>
+
         <div className="chat-messages">
-          {messages.map((m) => (
-            <div key={m.id} className={`msg msg-${m.role}`}>
-              {m.role === "user" ? (
-                <div className="user-bubble">{m.text}</div>
-              ) : m.surface ? (
-                <A2UIRenderer surface={m.surface} onAction={handleA2UIAction} />
-              ) : (
-                <div className="loading">RoMi is thinking...</div>
-              )}
+          {messages.length === 0 ? (
+            <div className="empty-chat">
+              <h3>Ask RoMi about your documents</h3>
+              <p>
+                Responses stream in real time with grounded citations and
+                interactive A2UI cards.
+              </p>
+              <div className="starter-grid">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="starter-chip"
+                    onClick={() => sendMessageText(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </div>
-          ))}
+          ) : (
+            messages.map((m) => (
+              <div
+                key={m.id}
+                className={
+                  m.role === "user" ? "msg-row msg-user" : "msg-row msg-assistant"
+                }
+              >
+                {m.role === "user" ? (
+                  <div className="user-bubble">{m.text}</div>
+                ) : (
+                  <div className="assistant-block">
+                    {m.text && (
+                      <div className="assistant-text">
+                        {m.text}
+                        {m.streaming && <span className="cursor-blink" />}
+                      </div>
+                    )}
+                    {!m.text && m.streaming && (
+                      <div className="assistant-thinking">
+                        Thinking<span className="cursor-blink" />
+                      </div>
+                    )}
+                    {m.error && <div className="error">{m.error}</div>}
+                    {m.surface && (
+                      <A2UIRenderer
+                        surface={m.surface}
+                        onAction={handleA2UIAction}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+          <div ref={messagesEndRef} />
         </div>
+
         <form onSubmit={sendChat} className="chat-input-bar">
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ask RoMi about SOPs, maintenance intervals, or specs..."
+            placeholder="Ask a question about your uploaded documents..."
+            disabled={loading}
           />
-          <button type="submit" disabled={loading}>Send</button>
+          {loading ? (
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={handleStop}
+            >
+              Stop
+            </button>
+          ) : (
+            <button type="submit" disabled={!query.trim()}>
+              Send
+            </button>
+          )}
         </form>
       </main>
     </div>

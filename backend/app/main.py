@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.agent.agui import AGUIRunRequest, stream_agui_chat
 from app.agent.romi import RoMiAgent
 from app.auth.security import (
     create_session_token,
@@ -277,6 +278,16 @@ async def chat(req: ChatRequest, user: User = Depends(get_current_user), db: Ses
     log_audit(db, user.id, "CHAT_QUERY", "RoMi", user.id, {"query_len": len(req.message)})
     return StreamingResponse(
         romi_agent.stream_chat(db, user, req.message, include_historical=req.include_historical),
+        media_type="text/event-stream",
+    )
+
+
+@app.post("/api/agui/chat")
+async def agui_chat(req: AGUIRunRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    query = req.extract_query()
+    log_audit(db, user.id, "CHAT_QUERY", "RoMi", user.id, {"query_len": len(query), "protocol": "ag-ui"})
+    return StreamingResponse(
+        stream_agui_chat(romi_agent, db, user, req),
         media_type="text/event-stream",
     )
 
