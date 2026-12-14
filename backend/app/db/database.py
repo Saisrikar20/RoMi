@@ -84,6 +84,8 @@ def init_db() -> None:
                 ocr_applied INTEGER NOT NULL DEFAULT 0,
                 extraction_quality REAL NOT NULL DEFAULT 1.0,
                 uploaded_by TEXT NULL,
+                deleted_at TEXT NULL,
+                purge_after TEXT NULL,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
             );
@@ -111,6 +113,12 @@ def init_db() -> None:
             );
             """
         )
+        conn.commit()
+        for col in ("deleted_at TEXT NULL", "purge_after TEXT NULL"):
+            try:
+                conn.execute(f"ALTER TABLE document_versions ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
         conn.commit()
     finally:
         conn.close()

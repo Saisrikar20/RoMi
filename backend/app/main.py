@@ -387,7 +387,7 @@ def transition_document(
 @app.delete("/api/documents/{version_id}")
 def delete_document_version(
     version_id: str,
-    user: User = Depends(require_roles("Document manager", "System administrator")),
+    user: User = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ):
     row = db.execute("SELECT * FROM document_versions WHERE id = ?", (version_id,)).fetchone()
@@ -396,13 +396,124 @@ def delete_document_version(
         raise HTTPException(status_code=404, detail="Document version not found")
     vector_store.delete_version(version_id)
     bm25_index.delete_version(version_id)
-    p = Path(version.storage_path)
-    if p.exists():
-        p.unlink()
-    db.execute("DELETE FROM document_versions WHERE id = ?", (version_id,))
+    now = datetime.now(timezone.utc)
+    purge_after = now + timedelta(days=3)
+    db.execute(
+        "UPDATE document_versions SET approval_status = 'Pending deletion', deleted_at = ?, purge_after = ? WHERE id = ?",
+        (_fmt_dt(now), _fmt_dt(purge_after), version_id),
+    )
     db.commit()
-    log_audit(db, user.id, "DELETE_VERSION", "DocumentVersion", version_id)
-    return {"deleted": version_id}
+    log_audit(db, user.id, "SOFT_DELETE_VERSION", "DocumentVersion", version_id, {"purge_after": _fmt_dt(purge_after)})
+    return {"deleted": version_id, "approval_status": "Pending deletion", "purge_after": _fmt_dt(purge_after)}
+
+
+@app.post("/api/documents/{version_id}/restore")
+def restore_document_version(
+    version_id: str,
+    user: User = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    row = db.execute(
+        """
+        SELECT dv.*, d.title AS doc_title, d.department AS doc_department
+        FROM document_versions dv
+        LEFT JOIN documents d ON d.id = dv.document_id
+        WHERE dv.id = ?
+        """,
+        (version_id,),
+    ).fetchone()
+    version = DocumentVersion.from_row(row) if row else None
+    if not version:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    if version.approval_status != "Pending deletion":
+        raise HTTPException(status_code=409, detail="Document is not pending deletion")
+    now = datetime.now(timezone.utc)
+    if version.purge_after and now > version.purge_after:
+        raise HTTPException(status_code=410, detail="Grace period expired; document cannot be restored")
+
+    p = Path(version.storage_path)
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Stored file not found for re-indexing")
+
+    extraction = extract_document(p, max_bytes=settings.max_upload_mb * 1024 * 1024)
+    chunks = chunk_pages(
+        pages=extraction.pages,
+        document_id=version.document_id,
+        version_id=version.id,
+        title=row["doc_title"] or "",
+        filename=version.original_filename,
+        version_label=version.version_label,
+        department=row["doc_department"] or "",
+        chunk_size=settings.chunk_size,
+        overlap=settings.chunk_overlap,
+    )
+    vector_store.add_chunks(chunks)
+    bm25_index.add_chunks(chunks)
+
+    db.execute(
+        "UPDATE document_versions SET approval_status = 'Approved', deleted_at = NULL, purge_after = NULL WHERE id = ?",
+        (version_id,),
+    )
+    db.commit()
+    log_audit(db, user.id, "RESTORE_VERSION", "DocumentVersion", version_id)
+    return {"restored": version_id, "approval_status": "Approved"}
+
+
+@app.get("/api/admin/documents")
+def admin_list_documents(
+    user: User = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    rows = db.execute(
+        """
+        SELECT dv.*, d.title AS doc_title, d.department AS doc_department
+        FROM document_versions dv
+        LEFT JOIN documents d ON d.id = dv.document_id
+        ORDER BY dv.created_at DESC
+        """
+    ).fetchall()
+    docs = []
+    for row in rows:
+        v = DocumentVersion.from_row(row)
+        docs.append(
+            {
+                "version_id": v.id,
+                "document_id": v.document_id,
+                "title": row["doc_title"] or "",
+                "department": row["doc_department"] or "",
+                "version_label": v.version_label,
+                "approval_status": v.approval_status,
+                "deleted_at": _fmt_dt(v.deleted_at),
+                "purge_after": _fmt_dt(v.purge_after),
+                "uploaded_by": v.uploaded_by,
+            }
+        )
+    return {"documents": docs}
+
+
+@app.post("/api/admin/purge-expired")
+def admin_purge_expired(
+    user: User = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    rows = db.execute(
+        "SELECT * FROM document_versions WHERE approval_status = 'Pending deletion' AND purge_after IS NOT NULL"
+    ).fetchall()
+    purged_ids: List[str] = []
+    for row in rows:
+        v = DocumentVersion.from_row(row)
+        if v.purge_after and v.purge_after <= now:
+            vector_store.delete_version(v.id)
+            bm25_index.delete_version(v.id)
+            p = Path(v.storage_path)
+            if p.exists():
+                p.unlink()
+            db.execute("DELETE FROM document_versions WHERE id = ?", (v.id,))
+            purged_ids.append(v.id)
+    db.commit()
+    log_audit(db, user.id, "PURGE_EXPIRED", "DocumentVersion", ",".join(purged_ids) or "none", {"count": len(purged_ids)})
+    return {"purged": purged_ids, "count": len(purged_ids)}
 
 
 @app.post("/api/chat")

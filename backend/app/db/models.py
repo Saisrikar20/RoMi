@@ -113,6 +113,8 @@ class DocumentVersion:
     ocr_applied: bool = False
     extraction_quality: float = 1.0
     uploaded_by: Optional[str] = None
+    deleted_at: Optional[datetime] = None
+    purge_after: Optional[datetime] = None
     created_at: datetime = field(default_factory=utcnow)
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
@@ -137,6 +139,8 @@ class DocumentVersion:
             ocr_applied=bool(row["ocr_applied"]),
             extraction_quality=float(row["extraction_quality"]),
             uploaded_by=row["uploaded_by"],
+            deleted_at=_parse_dt(row["deleted_at"]) if "deleted_at" in row.keys() else None,
+            purge_after=_parse_dt(row["purge_after"]) if "purge_after" in row.keys() else None,
             created_at=_parse_dt(row["created_at"]) or utcnow(),
         )
 

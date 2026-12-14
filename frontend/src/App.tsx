@@ -1,17 +1,26 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   FileText,
+  FileUp,
   LogOut,
   Plus,
   RefreshCw,
+  RotateCcw,
   Send,
+  Settings,
   ShieldAlert,
   Square,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { A2UIRenderer, A2UISurfaceState } from "./a2ui/A2UIRenderer";
 import { streamAGUIChat } from "./agui/client";
+import {
+  AuroraBackground,
+  BlurText,
+  SpotlightCard,
+} from "./components/ReactBits";
 
 interface ChatMessage {
   id: string;
@@ -48,6 +57,11 @@ export default function App() {
   const [feedbackList, setFeedbackList] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
+
+  const [view, setView] = useState<"chat" | "admin">("chat");
+  const [adminDocs, setAdminDocs] = useState<any[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminStatus, setAdminStatus] = useState("");
 
   const [docs, setDocs] = useState<any[]>([]);
   const [uploadTitle, setUploadTitle] = useState("");
@@ -264,6 +278,96 @@ export default function App() {
     }
   };
 
+  const fetchAdminDocs = async (tok = token) => {
+    if (!tok) return;
+    setAdminLoading(true);
+    setAdminStatus("");
+    try {
+      const res = await fetch("/api/admin/documents", {
+        headers: { Authorization: `Bearer ${tok}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setAdminDocs(data.documents || []);
+      } else {
+        setAdminStatus(`Error loading admin documents (HTTP ${res.status})`);
+      }
+    } catch {
+      setAdminStatus("Network error loading admin documents");
+    } finally {
+      setAdminLoading(false);
+    }
+  };
+
+  const handleAdminDelete = async (versionId: string) => {
+    setAdminStatus("");
+    try {
+      const res = await fetch(`/api/documents/${versionId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setAdminStatus(`Delete failed (HTTP ${res.status})`);
+        return;
+      }
+      setAdminStatus("Document marked Pending deletion (3-day grace).");
+      await fetchAdminDocs();
+      await fetchDocs();
+    } catch {
+      setAdminStatus("Network error deleting document");
+    }
+  };
+
+  const handleAdminRestore = async (versionId: string) => {
+    setAdminStatus("");
+    try {
+      const res = await fetch(`/api/documents/${versionId}/restore`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setAdminStatus(`Restore failed (HTTP ${res.status})`);
+        return;
+      }
+      setAdminStatus("Document restored to Approved.");
+      await fetchAdminDocs();
+      await fetchDocs();
+    } catch {
+      setAdminStatus("Network error restoring document");
+    }
+  };
+
+  const handlePurgeExpired = async () => {
+    setAdminStatus("");
+    try {
+      const res = await fetch("/api/admin/purge-expired", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setAdminStatus(`Purge failed (HTTP ${res.status})`);
+        return;
+      }
+      const data = await res.json();
+      setAdminStatus(`Purged ${data.purged ?? 0} expired document(s).`);
+      await fetchAdminDocs();
+      await fetchDocs();
+    } catch {
+      setAdminStatus("Network error purging expired documents");
+    }
+  };
+
+  const formatPurgeCountdown = (purgeAfter?: string) => {
+    if (!purgeAfter) return "";
+    const diffMs = new Date(purgeAfter).getTime() - Date.now();
+    if (Number.isNaN(diffMs)) return purgeAfter;
+    if (diffMs <= 0) return "Expired";
+    const hours = Math.floor(diffMs / (1000 * 60 * 60));
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return days > 0 ? `${days}d ${remHours}h remaining` : `${hours}h remaining`;
+  };
+
   const openAuditModal = async () => {
     setAuditOpen(true);
     setAuditLoading(true);
@@ -319,7 +423,8 @@ export default function App() {
 
   if (!token) {
     return (
-      <div className="auth-page">
+      <AuroraBackground>
+        <div className="auth-page">
         <div className="auth-container">
           <div className="auth-brand">
             <div className="brand-dot" />
@@ -369,11 +474,13 @@ export default function App() {
           </div>
         </div>
       </div>
+      </AuroraBackground>
     );
   }
 
   return (
-    <div className="app-layout">
+    <AuroraBackground>
+      <div className="app-layout">
       <aside className="sidebar">
         <div className="sidebar-header">
           <div className="brand-row">
@@ -404,12 +511,18 @@ export default function App() {
               value={uploadDept}
               onChange={(e) => setUploadDept(e.target.value)}
             />
-            <input
-              type="file"
-              accept=".pdf,.txt,.md,.docx"
-              onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-              required
-            />
+            <label className="file-picker-pill">
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,.docx"
+                onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                required
+              />
+              <FileUp size={15} style={{ flexShrink: 0 }} />
+              <span className="file-picker-text">
+                {uploadFile ? uploadFile.name : "Choose File"}
+              </span>
+            </label>
             <button type="submit" disabled={uploading}>
               <Upload size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
               {uploading ? "Uploading..." : "Upload & Index"}
@@ -417,55 +530,23 @@ export default function App() {
           </form>
           {uploadStatus && <div className="upload-status">{uploadStatus}</div>}
         </section>
-
-        <section className="sidebar-section docs-section">
-          <div className="section-header">
-            <h3>Documents ({docs.length})</h3>
-            <button
-              type="button"
-              className="btn-ghost btn-sm"
-              onClick={() => fetchDocs()}
-            >
-              <RefreshCw size={13} style={{ marginRight: "0.25rem", verticalAlign: "-2px" }} />
-              Refresh
-            </button>
-          </div>
-          <div className="doc-list">
-            {docs.length === 0 ? (
-              <div className="empty-docs">No documents indexed yet.</div>
-            ) : (
-              docs.map((d) => (
-                <div
-                  key={d.id}
-                  className="doc-item doc-item-clickable"
-                  onClick={() => openDocPreview(d)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => e.key === "Enter" && openDocPreview(d)}
-                >
-                  <div className="doc-title" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                    <FileText size={14} style={{ color: "#2563eb", flexShrink: 0 }} />
-                    <span>{d.title}</span>
-                  </div>
-                  <div className="doc-meta">
-                    <span className="status-pill">{d.approval_status}</span>
-                    <span>v{d.version_label}</span>
-                    <span>{d.page_count}p</span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
       </aside>
 
       <main className="chat-main">
-        <header className="chat-header">
-          <div className="chat-header-left">
-            <h2>RoMi AG-UI Workspace</h2>
-          </div>
-          <div className="chat-header-right">
-            {loading && <span className="streaming-pill">Streaming</span>}
+        <div className="floating-header-actions">
+          {loading && <span className="streaming-pill">Streaming</span>}
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => {
+                const next = view === "chat" ? "admin" : "chat";
+                setView(next);
+                if (next === "admin") fetchAdminDocs();
+              }}
+            >
+              <Settings size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
+              {view === "chat" ? "Admin" : "Back to Chat"}
+            </button>
             <button
               type="button"
               className="btn-secondary btn-sm"
@@ -482,27 +563,128 @@ export default function App() {
               <Plus size={14} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
               New Chat
             </button>
-          </div>
-        </header>
+        </div>
 
-        <div className="chat-messages">
+        {view === "admin" ? (
+          <div className="admin-view">
+            <div className="admin-toolbar">
+              <div>
+                <h3>Document Lifecycle &amp; Retention</h3>
+                <p className="admin-subtitle">
+                  Soft-deleted documents enter a 3-day grace period before permanent purge.
+                </p>
+              </div>
+              <div className="admin-toolbar-actions">
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => fetchAdminDocs()}
+                  disabled={adminLoading}
+                >
+                  <RefreshCw size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  className="btn-danger btn-sm"
+                  onClick={handlePurgeExpired}
+                >
+                  <Trash2 size={14} style={{ marginRight: "0.35rem", verticalAlign: "-2px" }} />
+                  Purge Expired
+                </button>
+              </div>
+            </div>
+
+            {adminStatus && <div className="admin-status">{adminStatus}</div>}
+
+            {adminLoading ? (
+              <div className="empty-docs">Loading documents...</div>
+            ) : adminDocs.length === 0 ? (
+              <div className="empty-docs">No documents found.</div>
+            ) : (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Title</th>
+                      <th>Department</th>
+                      <th>Version</th>
+                      <th>Status</th>
+                      <th>Retention</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adminDocs.map((d) => {
+                      const vid = d.version_id || d.id;
+                      const isPendingDel = d.approval_status === "Pending deletion";
+                      return (
+                        <tr key={vid}>
+                          <td className="admin-doc-title">{d.title}</td>
+                          <td>{d.department || "—"}</td>
+                          <td>v{d.version_label}</td>
+                          <td>
+                            <span className={`status-pill ${isPendingDel ? "status-pill-warn" : ""}`}>
+                              {d.approval_status}
+                            </span>
+                          </td>
+                          <td>
+                            {isPendingDel && d.purge_after
+                              ? formatPurgeCountdown(d.purge_after)
+                              : "Active"}
+                          </td>
+                          <td>
+                            {isPendingDel ? (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() => handleAdminRestore(vid)}
+                              >
+                                <RotateCcw size={13} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
+                                Restore
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn-danger btn-sm"
+                                onClick={() => handleAdminDelete(vid)}
+                              >
+                                <Trash2 size={13} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
+                                Delete (3-day grace)
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="chat-messages">
           {messages.length === 0 ? (
             <div className="empty-chat">
-              <h3>Ask RoMi about your documents</h3>
+              <h3>
+                <BlurText text="Ask RoMi about your documents" />
+              </h3>
               <p>
                 Responses stream in real time with grounded citations and
                 interactive A2UI cards.
               </p>
               <div className="starter-grid">
                 {STARTER_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="starter-chip"
-                    onClick={() => sendMessageText(prompt)}
-                  >
-                    {prompt}
-                  </button>
+                  <SpotlightCard key={prompt} className="starter-spotlight">
+                    <button
+                      type="button"
+                      className="starter-chip"
+                      onClick={() => sendMessageText(prompt)}
+                    >
+                      {prompt}
+                    </button>
+                  </SpotlightCard>
                 ))}
               </div>
             </div>
@@ -575,6 +757,8 @@ export default function App() {
             </button>
           )}
         </form>
+          </>
+        )}
 
         {previewDoc && (
           <div className="modal-backdrop" onClick={() => setPreviewDoc(null)}>
@@ -684,5 +868,6 @@ export default function App() {
         )}
       </main>
     </div>
+    </AuroraBackground>
   );
 }
