@@ -41,6 +41,7 @@ class VectorStore:
                     "page_number": c.page_number,
                     "ocr_applied": c.ocr_applied,
                     "confidence": c.confidence,
+                    "parent_id": getattr(c, "parent_id", "") or "",
                 }
                 for c in chunks
             ],
@@ -50,9 +51,13 @@ class VectorStore:
         self.collection.delete(where={"version_id": version_id})
 
     def query(self, query_text: str, departments: List[str] | None, top_k: int = 8) -> List[Dict[str, Any]]:
+        count = self.collection.count()
+        if count == 0:
+            return []
+        n_results = min(top_k, count)
         q_emb = self._embed([query_text])[0]
         if departments is None:
-            res = self.collection.query(query_embeddings=[q_emb], n_results=top_k)
+            res = self.collection.query(query_embeddings=[q_emb], n_results=n_results)
         elif not departments:
             return []
         else:
@@ -63,7 +68,7 @@ class VectorStore:
             )
             res = self.collection.query(
                 query_embeddings=[q_emb],
-                n_results=top_k,
+                n_results=n_results,
                 where=where_filter,
             )
         hits: List[Dict[str, Any]] = []

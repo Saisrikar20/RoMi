@@ -3,6 +3,8 @@ import {
   FileText,
   FileUp,
   LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -20,6 +22,7 @@ import {
   AuroraBackground,
   BlurText,
   SpotlightCard,
+  ThinkingOrbs,
 } from "./components/ReactBits";
 
 interface ChatMessage {
@@ -59,6 +62,7 @@ export default function App() {
   const [auditLoading, setAuditLoading] = useState(false);
 
   const [view, setView] = useState<"chat" | "admin">("chat");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [adminDocs, setAdminDocs] = useState<any[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminStatus, setAdminStatus] = useState("");
@@ -258,6 +262,13 @@ export default function App() {
     setLoading(false);
   };
 
+  const closePreview = () => {
+    if (previewDoc?.pageImageUrl) {
+      URL.revokeObjectURL(previewDoc.pageImageUrl);
+    }
+    setPreviewDoc(null);
+  };
+
   const openDocPreview = async (doc: any) => {
     setPreviewDoc({ title: doc.title, version_label: doc.version_label, loading: true });
     setPreviewLoading(true);
@@ -286,6 +297,10 @@ export default function App() {
       const res = await fetch("/api/admin/documents", {
         headers: { Authorization: `Bearer ${tok}` },
       });
+      if (res.status === 401) {
+        setToken("");
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
         setAdminDocs(data.documents || []);
@@ -299,10 +314,13 @@ export default function App() {
     }
   };
 
-  const handleAdminDelete = async (versionId: string) => {
+  const handleAdminDelete = async (versionId: string, permanent = false) => {
     setAdminStatus("");
     try {
-      const res = await fetch(`/api/documents/${versionId}`, {
+      const url = permanent
+        ? `/api/documents/${versionId}?permanent=true`
+        : `/api/documents/${versionId}`;
+      const res = await fetch(url, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -310,7 +328,11 @@ export default function App() {
         setAdminStatus(`Delete failed (HTTP ${res.status})`);
         return;
       }
-      setAdminStatus("Document marked Pending deletion (3-day grace).");
+      setAdminStatus(
+        permanent
+          ? "Document permanently deleted."
+          : "Document marked Pending deletion (3-day grace)."
+      );
       await fetchAdminDocs();
       await fetchDocs();
     } catch {
@@ -349,7 +371,7 @@ export default function App() {
         return;
       }
       const data = await res.json();
-      setAdminStatus(`Purged ${data.purged ?? 0} expired document(s).`);
+      setAdminStatus(`Purged ${data.count ?? 0} expired document(s).`);
       await fetchAdminDocs();
       await fetchDocs();
     } catch {
@@ -382,7 +404,7 @@ export default function App() {
       }
       if (audRes && audRes.ok) {
         const audData = await audRes.json();
-        setAuditLogs(audData.logs || audData.audit || []);
+        setAuditLogs(audData.audit_logs || audData.logs || audData.audit || []);
       }
     } finally {
       setAuditLoading(false);
@@ -394,6 +416,40 @@ export default function App() {
     dataModel: Record<string, any>,
     actionContext?: Record<string, any>
   ) => {
+    if (actionName === "open_citation") {
+      const c = actionContext?.citation || dataModel.citation;
+      if (!c?.version_id) return;
+      const pageNum = c.page_number || 1;
+      setPreviewDoc({
+        title: c.title || "Citation",
+        version_label: c.version_label,
+        pageNumber: pageNum,
+      });
+      setPreviewLoading(true);
+      try {
+        const res = await fetch(
+          `/api/documents/${c.version_id}/page/${pageNum}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          setPreviewDoc({
+            title: c.title || "Citation",
+            version_label: c.version_label,
+            pageNumber: pageNum,
+            pageImageUrl: url,
+          });
+          setPreviewLoading(false);
+          return;
+        }
+      } catch {
+        // fall back to /preview
+      }
+      await openDocPreview(c);
+      return;
+    }
+
     if (actionName === "flag_answer") {
       await fetch("/api/feedback", {
         method: "POST",
@@ -480,21 +536,33 @@ export default function App() {
 
   return (
     <AuroraBackground>
-      <div className="app-layout">
+      <div className={`app-layout ${sidebarCollapsed ? "app-layout-collapsed" : ""}`}>
+      {!sidebarCollapsed && (
       <aside className="sidebar">
         <div className="sidebar-header">
           <div className="brand-row">
             <div className="brand-dot" />
             <span className="brand-title">RoMi</span>
           </div>
-          <button
-            type="button"
-            className="btn-ghost btn-sm"
-            onClick={() => setToken("")}
-          >
-            <LogOut size={14} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
-            Sign out
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => setToken("")}
+            >
+              <LogOut size={14} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
+              Sign out
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => setSidebarCollapsed(true)}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+            >
+              <PanelLeftClose size={15} />
+            </button>
+          </div>
         </div>
 
         <section className="sidebar-section">
@@ -514,7 +582,7 @@ export default function App() {
             <label className="file-picker-pill">
               <input
                 type="file"
-                accept=".pdf,.txt,.md,.docx"
+                accept=".pdf,.docx,.xlsx,.pptx,.txt,.md"
                 onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                 required
               />
@@ -531,8 +599,20 @@ export default function App() {
           {uploadStatus && <div className="upload-status">{uploadStatus}</div>}
         </section>
       </aside>
+      )}
 
       <main className="chat-main">
+        {sidebarCollapsed && (
+          <button
+            type="button"
+            className="btn-secondary btn-sm floating-expand-btn"
+            onClick={() => setSidebarCollapsed(false)}
+            aria-label="Expand sidebar"
+            title="Expand sidebar"
+          >
+            <PanelLeftOpen size={15} />
+          </button>
+        )}
         <div className="floating-header-actions">
           {loading && <span className="streaming-pill">Streaming</span>}
             <button
@@ -620,7 +700,15 @@ export default function App() {
                       const isPendingDel = d.approval_status === "Pending deletion";
                       return (
                         <tr key={vid}>
-                          <td className="admin-doc-title">{d.title}</td>
+                          <td className="admin-doc-title">
+                            <button
+                              type="button"
+                              className="btn-ghost btn-sm admin-title-btn"
+                              onClick={() => openDocPreview(d)}
+                            >
+                              {d.title}
+                            </button>
+                          </td>
                           <td>{d.department || "—"}</td>
                           <td>v{d.version_label}</td>
                           <td>
@@ -634,25 +722,44 @@ export default function App() {
                               : "Active"}
                           </td>
                           <td>
-                            {isPendingDel ? (
+                            <div className="admin-row-actions">
                               <button
                                 type="button"
                                 className="btn-secondary btn-sm"
-                                onClick={() => handleAdminRestore(vid)}
+                                onClick={() => openDocPreview(d)}
                               >
-                                <RotateCcw size={13} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
-                                Restore
+                                Preview
                               </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn-danger btn-sm"
-                                onClick={() => handleAdminDelete(vid)}
-                              >
-                                <Trash2 size={13} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
-                                Delete (3-day grace)
-                              </button>
-                            )}
+                              {isPendingDel ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary btn-sm"
+                                    onClick={() => handleAdminRestore(vid)}
+                                  >
+                                    <RotateCcw size={13} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
+                                    Restore
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-danger btn-sm"
+                                    onClick={() => handleAdminDelete(vid, true)}
+                                  >
+                                    <Trash2 size={13} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
+                                    Delete Now
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn-danger btn-sm"
+                                  onClick={() => handleAdminDelete(vid)}
+                                >
+                                  <Trash2 size={13} style={{ marginRight: "0.3rem", verticalAlign: "-2px" }} />
+                                  Delete (3-day grace)
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -707,9 +814,7 @@ export default function App() {
                       </div>
                     )}
                     {!m.surface && !m.text && m.streaming && (
-                      <div className="assistant-thinking">
-                        Thinking<span className="cursor-blink" />
-                      </div>
+                      <ThinkingOrbs />
                     )}
                     {m.error && <div className="error">{m.error}</div>}
                     {m.surface && (
@@ -761,14 +866,14 @@ export default function App() {
         )}
 
         {previewDoc && (
-          <div className="modal-backdrop" onClick={() => setPreviewDoc(null)}>
+          <div className="modal-backdrop" onClick={closePreview}>
             <div className="modal-card" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <h3>{previewDoc.title || "Document Preview"}</h3>
                 <button
                   type="button"
                   className="btn-ghost btn-sm"
-                  onClick={() => setPreviewDoc(null)}
+                  onClick={closePreview}
                   aria-label="Close preview"
                 >
                   <X size={16} />
@@ -783,9 +888,17 @@ export default function App() {
                   <div className="doc-meta" style={{ marginBottom: "0.75rem" }}>
                     {previewDoc.department && <span>Dept: {previewDoc.department}</span>}
                     {previewDoc.version_label && <span>v{previewDoc.version_label}</span>}
+                    {previewDoc.pageNumber != null && <span>Page {previewDoc.pageNumber}</span>}
                     {previewDoc.page_count != null && <span>{previewDoc.page_count} pages</span>}
                   </div>
-                  <div className="preview-chunks">
+                  {previewDoc.pageImageUrl ? (
+                    <img
+                      src={previewDoc.pageImageUrl}
+                      alt={`${previewDoc.title} page ${previewDoc.pageNumber}`}
+                      className="preview-page-img"
+                    />
+                  ) : (
+                    <div className="preview-chunks">
                     {(previewDoc.chunks || previewDoc.preview || []).length === 0 ? (
                       <div className="empty-docs">No extracted text chunks available.</div>
                     ) : (
@@ -798,7 +911,8 @@ export default function App() {
                         </div>
                       ))
                     )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

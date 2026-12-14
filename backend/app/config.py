@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/romi.db"
     chroma_persist_dir: str = "./data/chroma"
     upload_dir: str = "./data/uploads"
+    watch_folder_dir: str = "./data/watch_inbox"
 
     jwt_secret: str = "change-me-in-production-romi-secret-key"
     session_idle_minutes: int = 30

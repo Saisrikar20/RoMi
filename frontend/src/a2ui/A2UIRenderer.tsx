@@ -58,9 +58,11 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
     }
 
     if (comp.Card) {
+      const renderedChild = comp.Card.child ? renderNode(comp.Card.child) : null;
+      if (!renderedChild) return null;
       return (
         <div key={id} className="a2ui-card">
-          {comp.Card.child ? renderNode(comp.Card.child) : null}
+          {renderedChild}
         </div>
       );
     }
@@ -107,7 +109,17 @@ export const A2UIRenderer: React.FC<Props> = ({ surface, onAction }) => {
           </div>
           <ul className="a2ui-citations-list">
             {items.map((c: any, idx: number) => (
-              <li key={c.chunk_id || idx} className="a2ui-citation-item">
+              <li
+                key={c.chunk_id || idx}
+                className="a2ui-citation-item a2ui-citation-clickable"
+                onClick={() => onAction("open_citation", surface.dataModel, { citation: c })}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) =>
+                  e.key === "Enter" &&
+                  onAction("open_citation", surface.dataModel, { citation: c })
+                }
+              >
                 <div className="a2ui-citation-header">
                   <FileText size={14} style={{ color: "#0284c7", flexShrink: 0 }} />
                   <span className="a2ui-citation-source">{c.title || "Document"}</span>

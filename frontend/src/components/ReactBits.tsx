@@ -69,3 +69,22 @@ export const SpotlightCard: React.FC<{
     </div>
   );
 };
+
+export const ThinkingOrbs: React.FC<{ label?: string }> = ({
+  label = "RoMi is thinking...",
+}) => {
+  return (
+    <div className="rb-thinking-orbs" role="status" aria-live="polite">
+      <div className="rb-orbs-row" aria-hidden="true">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <span
+            key={i}
+            className="rb-orb"
+            style={{ animationDelay: `${i * 120}ms` }}
+          />
+        ))}
+      </div>
+      <span className="rb-thinking-label">{label}</span>
+    </div>
+  );
+};

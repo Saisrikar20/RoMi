@@ -103,6 +103,11 @@ input:focus {
 
 /* Buttons */
 button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  white-space: nowrap;
   padding: 0.6rem 1.1rem;
   border-radius: 999px;
   border: none;
@@ -115,7 +120,7 @@ button {
 }
 
 button:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: #60a5fa;
 }
 
 button:disabled {
@@ -130,7 +135,8 @@ button:disabled {
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.95);
+  background: rgba(219, 234, 254, 0.9);
+  color: #0f172a;
 }
 
 .btn-ghost {
@@ -140,7 +146,7 @@ button:disabled {
 }
 
 .btn-ghost:hover:not(:disabled) {
-  background: rgba(148, 163, 184, 0.16);
+  background: rgba(219, 234, 254, 0.9);
   color: #0f172a;
 }
 
@@ -297,6 +303,7 @@ button:disabled {
   flex-direction: column;
   height: 100vh;
   background: transparent;
+  overflow: visible;
 }
 
 .floating-header-actions {
@@ -322,7 +329,7 @@ button:disabled {
 .chat-messages {
   flex: 1;
   overflow-y: auto;
-  padding: 2rem 1.5rem 1.5rem;
+  padding: 4.25rem 1.5rem 1.5rem;
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
@@ -368,9 +375,11 @@ button:disabled {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 12px rgba(15, 23, 42, 0.04);
 }
 
-.starter-chip:hover {
-  background: rgba(255, 255, 255, 0.95);
-  border-color: #3b82f6;
+.starter-chip:hover:not(:disabled),
+.starter-btn:hover:not(:disabled) {
+  background: rgba(219, 234, 254, 0.9);
+  color: #0f172a;
+  border-color: #93c5fd;
 }
 
 .msg-row {
@@ -867,7 +876,7 @@ button:disabled {
 .admin-view {
   flex: 1;
   overflow-y: auto;
-  padding: 2rem 1.5rem;
+  padding: 4.25rem 1.5rem 2rem;
   width: 100%;
   max-width: 960px;
   margin: 0 auto;
@@ -994,4 +1003,110 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Clickable citations & rendered PDF page preview */
+.a2ui-citation-clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.a2ui-citation-clickable:hover {
+  border-color: #3b82f6;
+  background: rgba(255, 255, 255, 0.95);
+  transform: translateY(-1px);
+}
+
+.preview-page-img {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+}
+
+/* ThinkingOrbs */
+.rb-thinking-orbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 1rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 6px 18px rgba(15, 23, 42, 0.05);
+}
+
+.rb-orbs-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rb-orb {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  box-shadow: 0 0 8px rgba(37, 99, 235, 0.55);
+  animation: rb-orb-wave 1.2s ease-in-out infinite;
+}
+
+@keyframes rb-orb-wave {
+  0%,
+  100% {
+    transform: translateY(0) scale(0.85);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translateY(-4px) scale(1.18);
+    opacity: 1;
+  }
+}
+
+.rb-thinking-label {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: #475569;
+}
+
+/* Admin row actions */
+.admin-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.admin-title-btn {
+  padding: 0;
+  font-weight: 600;
+  color: #0f172a;
+  text-align: left;
+}
+
+.admin-title-btn:hover:not(:disabled) {
+  background: transparent;
+  color: #2563eb;
+  text-decoration: underline;
+}
+
+/* Sidebar collapse */
+.app-layout-collapsed {
+  grid-template-columns: 1fr;
+}
+
+.floating-expand-btn {
+  position: absolute;
+  top: 16px;
+  left: 20px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 20px rgba(15, 23, 42, 0.08);
 }

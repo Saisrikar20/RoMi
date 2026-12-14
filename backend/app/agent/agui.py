@@ -7,7 +7,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from app.agent.a2ui_protocol import build_answer_surface
-from app.agent.romi import ROMI_SYSTEM_PROMPT, RoMiAgent
+from app.agent.romi import GREETING_RESPONSE, ROMI_SYSTEM_PROMPT, RoMiAgent, is_greeting
 from app.agent.verifier import STANDARD_ABSTENTION_MESSAGE, verify_and_format_citations
 from app.config import settings
 from app.db.models import User
@@ -71,6 +71,61 @@ async def stream_agui_chat(
         return
 
     try:
+        if is_greeting(query):
+            yield format_sse_event(
+                {
+                    "type": "TEXT_MESSAGE_START",
+                    "messageId": message_id,
+                    "role": "assistant",
+                }
+            )
+            yield format_sse_event(
+                {
+                    "type": "TEXT_MESSAGE_CONTENT",
+                    "messageId": message_id,
+                    "delta": GREETING_RESPONSE,
+                }
+            )
+            yield format_sse_event(
+                {
+                    "type": "TEXT_MESSAGE_END",
+                    "messageId": message_id,
+                }
+            )
+            a2ui_messages = build_answer_surface(
+                surface_id=surface_id,
+                answer_text=GREETING_RESPONSE,
+                citations=[],
+                abstained=False,
+            )
+            yield format_sse_event(
+                {
+                    "type": "STATE_SNAPSHOT",
+                    "snapshot": {
+                        "surfaceId": surface_id,
+                        "abstained": False,
+                        "citations": [],
+                        "a2ui": a2ui_messages,
+                    },
+                }
+            )
+            for a2ui_msg in a2ui_messages:
+                yield format_sse_event(
+                    {
+                        "type": "CUSTOM",
+                        "name": "a2ui",
+                        "value": a2ui_msg,
+                    }
+                )
+            yield format_sse_event(
+                {
+                    "type": "RUN_FINISHED",
+                    "threadId": thread_id,
+                    "runId": run_id,
+                }
+            )
+            return
+
         async with agent._semaphore:
             chunks = await asyncio.to_thread(
                 agent.retriever.retrieve,
@@ -191,12 +246,23 @@ async def stream_agui_chat(
             }
         )
 
+        if not abstained:
+            lower_ans = full_answer.lower()
+            abstained = any(
+                phrase in lower_ans
+                for phrase in (
+                    "does not contain",
+                    "could not find",
+                    "not mentioned in the provided context",
+                )
+            )
+
         a2ui_messages = build_answer_surface(
             surface_id=surface_id,
             answer_text=full_answer,
-            citations=citations,
+            citations=[] if abstained else citations,
             abstained=abstained,
-            warning=warning,
+            warning=None if abstained else warning,
         )
         yield format_sse_event(
             {
@@ -204,8 +270,8 @@ async def stream_agui_chat(
                 "snapshot": {
                     "surfaceId": surface_id,
                     "abstained": abstained,
-                    "warning": warning,
-                    "citations": citations,
+                    "warning": None if abstained else warning,
+                    "citations": [] if abstained else citations,
                     "a2ui": a2ui_messages,
                 },
             }

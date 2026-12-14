@@ -7,7 +7,7 @@ from typing import List, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from app.agent.agui import AGUIRunRequest, stream_agui_chat
@@ -27,7 +27,8 @@ from app.db.database import get_db, init_db
 from app.db.models import AuditLog, Document, DocumentVersion, FeedbackFlag, User, _fmt_dt
 from app.lifecycle import transition_version_status
 from app.rag.bm25 import BM25Index
-from app.rag.chunker import chunk_pages
+from app.rag.chunker import chunk_pages, chunk_parent_child
+from app.rag.metadata_store import MetadataStore
 from app.rag.ocr import extract_document
 from app.rag.retriever import HybridRetriever
 from app.rag.vector_store import VectorStore
@@ -44,14 +45,17 @@ app.add_middleware(
 
 vector_store = VectorStore()
 bm25_index = BM25Index()
-retriever = HybridRetriever(vector_store=vector_store, bm25_index=bm25_index)
+metadata_store = MetadataStore()
+retriever = HybridRetriever(vector_store=vector_store, bm25_index=bm25_index, metadata_store=metadata_store)
 romi_agent = RoMiAgent(retriever=retriever)
 
 
 @app.on_event("startup")
-def on_startup():
+async def on_startup():
     init_db()
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+    from app.rag.watcher import start_watch_folder
+    start_watch_folder(vector_store, bm25_index, metadata_store)
 
 
 class LoginRequest(BaseModel):
@@ -229,7 +233,7 @@ async def upload_document(
 
     try:
         extraction = extract_document(dest, max_bytes=settings.max_upload_mb * 1024 * 1024)
-        chunks = chunk_pages(
+        parents, children = chunk_parent_child(
             pages=extraction.pages,
             document_id=doc.id,
             version_id=version.id,
@@ -237,11 +241,11 @@ async def upload_document(
             filename=version.original_filename,
             version_label=version.version_label,
             department=department,
-            chunk_size=settings.chunk_size,
-            overlap=settings.chunk_overlap,
         )
-        vector_store.add_chunks(chunks)
-        bm25_index.add_chunks(chunks)
+        metadata_store.upsert_chunks(parents, children)
+        vector_store.add_chunks(children)
+        bm25_index.add_chunks(children)
+        chunks = children
 
         version.ocr_applied = extraction.ocr_applied
         version.extraction_quality = extraction.extraction_quality
@@ -276,6 +280,7 @@ def list_documents(user: User = Depends(get_current_user), db: sqlite3.Connectio
         SELECT dv.*, d.title AS doc_title, d.department AS doc_department
         FROM document_versions dv
         LEFT JOIN documents d ON d.id = dv.document_id
+        WHERE dv.approval_status != 'Pending deletion'
         """
     ).fetchall()
     visible = []
@@ -368,6 +373,34 @@ def download_document(
     return FileResponse(path=str(p), filename=v.original_filename)
 
 
+@app.get("/api/documents/{version_id}/page/{page_number}")
+def render_document_page(
+    version_id: str,
+    page_number: int,
+    user: User = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    row = db.execute("SELECT * FROM document_versions WHERE id = ?", (version_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    v = DocumentVersion.from_row(row)
+    p = Path(v.storage_path)
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Stored file not found")
+    if v.source_format.lower() != "pdf" and p.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="Page rendering is only supported for PDF documents")
+
+    import pymupdf
+
+    with pymupdf.open(str(p)) as doc:
+        if page_number < 1 or page_number > len(doc):
+            raise HTTPException(status_code=404, detail="Page number out of range")
+        page = doc[page_number - 1]
+        pix = page.get_pixmap(dpi=150)
+        png_bytes = pix.tobytes("png")
+    return Response(content=png_bytes, media_type="image/png")
+
+
 @app.post("/api/documents/{version_id}/transition")
 def transition_document(
     version_id: str,
@@ -384,9 +417,26 @@ def transition_document(
     return {"version_id": updated.id, "approval_status": updated.approval_status}
 
 
+def _hard_delete_version(db: sqlite3.Connection, version: DocumentVersion) -> None:
+    vector_store.delete_version(version.id)
+    bm25_index.delete_version(version.id)
+    metadata_store.delete_by_version(version.id)
+    p = Path(version.storage_path)
+    if p.exists():
+        p.unlink()
+    db.execute("DELETE FROM document_versions WHERE id = ?", (version.id,))
+    remaining = db.execute(
+        "SELECT 1 FROM document_versions WHERE document_id = ? LIMIT 1",
+        (version.document_id,),
+    ).fetchone()
+    if not remaining:
+        db.execute("DELETE FROM documents WHERE id = ?", (version.document_id,))
+
+
 @app.delete("/api/documents/{version_id}")
 def delete_document_version(
     version_id: str,
+    permanent: bool = False,
     user: User = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ):
@@ -394,6 +444,12 @@ def delete_document_version(
     version = DocumentVersion.from_row(row) if row else None
     if not version:
         raise HTTPException(status_code=404, detail="Document version not found")
+    if permanent:
+        _hard_delete_version(db, version)
+        db.commit()
+        log_audit(db, user.id, "HARD_DELETE_VERSION", "DocumentVersion", version_id)
+        return {"deleted": version_id, "permanent": True}
+
     vector_store.delete_version(version_id)
     bm25_index.delete_version(version_id)
     now = datetime.now(timezone.utc)
@@ -436,7 +492,7 @@ def restore_document_version(
         raise HTTPException(status_code=404, detail="Stored file not found for re-indexing")
 
     extraction = extract_document(p, max_bytes=settings.max_upload_mb * 1024 * 1024)
-    chunks = chunk_pages(
+    parents, children = chunk_parent_child(
         pages=extraction.pages,
         document_id=version.document_id,
         version_id=version.id,
@@ -444,11 +500,10 @@ def restore_document_version(
         filename=version.original_filename,
         version_label=version.version_label,
         department=row["doc_department"] or "",
-        chunk_size=settings.chunk_size,
-        overlap=settings.chunk_overlap,
     )
-    vector_store.add_chunks(chunks)
-    bm25_index.add_chunks(chunks)
+    metadata_store.upsert_chunks(parents, children)
+    vector_store.add_chunks(children)
+    bm25_index.add_chunks(children)
 
     db.execute(
         "UPDATE document_versions SET approval_status = 'Approved', deleted_at = NULL, purge_after = NULL WHERE id = ?",
@@ -504,12 +559,7 @@ def admin_purge_expired(
     for row in rows:
         v = DocumentVersion.from_row(row)
         if v.purge_after and v.purge_after <= now:
-            vector_store.delete_version(v.id)
-            bm25_index.delete_version(v.id)
-            p = Path(v.storage_path)
-            if p.exists():
-                p.unlink()
-            db.execute("DELETE FROM document_versions WHERE id = ?", (v.id,))
+            _hard_delete_version(db, v)
             purged_ids.append(v.id)
     db.commit()
     log_audit(db, user.id, "PURGE_EXPIRED", "DocumentVersion", ",".join(purged_ids) or "none", {"count": len(purged_ids)})
