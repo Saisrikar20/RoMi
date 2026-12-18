@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "rag-blueprint": {
+      "commit": "1c25de31e8c7b7beadace9a26f6d733c0cb90b43",
+      "computedHash": "595b2e3f6acc8faf86f42151642c1c10eb4e3a2d9d8f9a94236874fc314ca5e5",
+      "skillPath": "skills/rag-blueprint/SKILL.md",
+      "source": "NVIDIA/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
